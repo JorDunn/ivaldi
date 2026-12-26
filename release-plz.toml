@@ -1,0 +1,51 @@
+# release-plz — per-crate semver bumps, changelogs, tags, and GitHub releases,
+# all derived from Conventional Commits. Docs: https://release-plz.dev
+# The setup matches the other Midgard apps. Run by
+# `.github/workflows/release-plz.yml` on every push to main.
+
+[workspace]
+# Not published to crates.io.
+publish = false
+# Pre-1.0, `feat:` bumps the minor (0.1 -> 0.2), not the patch — same
+# convention as the other Midgard apps.
+features_always_increment_minor = true
+# release-plz's default version detection asks crates.io for the current
+# released version, which an unpublished crate never has. The release-pr job
+# checks out the latest tag and passes it as `--registry-manifest-path`
+# instead. cargo-semver-checks needs a crates.io baseline too, so it is off.
+semver_check = false
+# Only these commits open a release PR. Without this, a push of nothing but
+# chore, docs or ci commits proposes a patch release with an empty changelog.
+release_commits = '^(feat|fix|perf)(\(.*\))?!?:|^[a-z]+(\(.*\))?!:'
+# Per-crate GitHub release + tag when a crate changes. This repo is a
+# single crate, so "per-crate" here just means "this crate".
+git_release_enable = true
+# Plain `v{version}` tags, such as v0.1.0: the Midgard naming rule for an app
+# repository (libmidgard's docs/NAMING.md). Both release workflows and
+# contrib/aur/PKGBUILD depend on this form.
+git_tag_name = "v{{ version }}"
+# One CHANGELOG.md at the repo root (release-plz default for a
+# single-crate repo).
+changelog_update = true
+
+[changelog]
+header = """
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+"""
+# Map conventional commit types onto Keep a Changelog's categories.
+# Order matters: first match wins.
+commit_parsers = [
+  { message = "^security|^fix\\(security\\)", group = "Security" },
+  { message = "^remove", group = "Removed" },
+  { message = "^deprecate", group = "Deprecated" },
+  { message = "^\\w+(\\(.*\\))?!", group = "Changed" }, # breaking changes (`feat!:` etc.)
+  { message = "^feat", group = "Added" },
+  { message = "^fix", group = "Fixed" },
+  { message = "^perf|^refactor", group = "Changed" },
+  { message = "^docs|^chore|^ci|^style|^test|^build", skip = true },
+]
