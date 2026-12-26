@@ -20,8 +20,9 @@ document records what niri does with such a file. The conclusions are at the
 -   **Source**: read in the source or the wiki, not tried.
 
 Not tried in a running niri: `touchpad`, `mouse` and the other pointer sections
-(a nested niri has no pointer devices of its own), real monitors (the only
-output is the nested window, named `winit`), and window rules.
+(a nested niri has no pointer devices of its own), and real monitors (the only
+output is the nested window, named `winit`). Of window rules, only the one case
+in experiment 11 was run.
 
 ## How to repeat the experiments
 
@@ -640,8 +641,7 @@ duplicate keybind
 ```
 
 niri compares bindings as written. `Mod+F5` and `Alt+F5` are two different
-bindings, even where `Mod` is Alt, as in a nested niri. On a real session the
-same holds for `Mod` and `Super`. Key code 56 is left Alt:
+bindings, even where `Mod` is Alt, as in a nested niri. Key code 56 is left Alt:
 
 ```bash
 new e6m
@@ -678,6 +678,44 @@ validate exit 0
 **first** wins: the main file's `Alt+F5` when it is before the include, the
 include's `Mod+F5` when the include is before it. This is the reverse of the
 case with equal spelling.
+
+The same with `Mod` and `Super`, which are one key on most real sessions.
+`mod-key-nested "Super"` makes the nested niri match. Key code 125 is left
+Super:
+
+```bash
+new e6s
+inc <<'K'
+binds { Mod+F5 { switch-layout "prev"; }; }
+K
+main <<'K'
+input { mod-key-nested "Super"; keyboard { xkb { layout "us,de,fr"; }; }; }
+binds { Super+F5 { switch-layout "next"; }; }
+include "inc.kdl"
+K
+check $D/main.kdl; up $D/main.kdl; press 125 63; layouts
+main <<'K'
+input { mod-key-nested "Super"; keyboard { xkb { layout "us,de,fr"; }; }; }
+include "inc.kdl"
+binds { Super+F5 { switch-layout "next"; }; }
+K
+up $D/main.kdl; press 125 63; layouts
+```
+
+Output:
+
+```text
+validate exit 0
+   0 English (US)
+ * 1 German
+   2 French
+   0 English (US)
+   1 German
+ * 2 French
+```
+
+**Result:** the same. The binding that comes first wins: the main file's
+`Super+F5`, then the include's `Mod+F5`.
 
 ## 7. The same output in both files
 
@@ -963,11 +1001,109 @@ place, for a replacement by rename, and for a file that the include itself
 includes. Each command here waits about a second; the source polls every 500 ms
 and compares the modification time and the resolved path.
 
+## 11. A more specific setting against `layout`
+
+Running. In each pair the include sets `gaps 10` and a `fixed 300` default
+column width in the global `layout`. The main file sets one of those values in
+a more specific place. Each runs with the include after it, then before it.
+
+A `layout` block inside the user's `output` block:
+
+```bash
+new e11o
+inc <<'K'
+layout { gaps 10; default-column-width { fixed 300; }; }
+K
+main <<'K'
+output "winit" { layout { gaps 40; }; }
+include "inc.kdl"
+K
+check $D/main.kdl; up $D/main.kdl; window
+main <<'K'
+include "inc.kdl"
+output "winit" { layout { gaps 40; }; }
+K
+up $D/main.kdl; window
+```
+
+Output:
+
+```text
+validate exit 0
+window 300 x 1313
+window 300 x 1313
+```
+
+A `layout` block inside a named workspace:
+
+```bash
+new e11w
+inc <<'K'
+layout { gaps 10; default-column-width { fixed 300; }; }
+K
+main <<'K'
+workspace "mine" { layout { gaps 40; }; }
+include "inc.kdl"
+K
+check $D/main.kdl; up $D/main.kdl; window
+main <<'K'
+include "inc.kdl"
+workspace "mine" { layout { gaps 40; }; }
+K
+up $D/main.kdl; window
+```
+
+Output:
+
+```text
+validate exit 0
+window 300 x 1313
+window 300 x 1313
+```
+
+A window rule with no `match` line, so it applies to every window:
+
+```bash
+new e11r
+inc <<'K'
+layout { gaps 10; default-column-width { fixed 300; }; }
+K
+main <<'K'
+window-rule { default-column-width { fixed 500; }; }
+include "inc.kdl"
+K
+check $D/main.kdl; up $D/main.kdl; window
+main <<'K'
+include "inc.kdl"
+window-rule { default-column-width { fixed 500; }; }
+K
+up $D/main.kdl; window
+```
+
+Output:
+
+```text
+validate exit 0
+window 500 x 1373
+window 500 x 1373
+```
+
+**Result:** the more specific setting wins, wherever the `include` line is.
+
+-   Per output and per workspace: the user's `gaps 40` applies (height 1313),
+    and the include's width 300 still applies. Only the keys that the specific
+    block sets are taken from it.
+-   Window rule: the user's width 500 applies over 300, and the include's
+    `gaps 10` still applies (height 1373).
+
+Source: window rules can also set `border`, `focus-ring`, `shadow` and other
+per-window values. Those were not run.
+
 ## Conclusions
 
 ### Where the `include` line must be
 
-No single place makes every Midgard value apply.
+No place for the line makes every Midgard value apply.
 
 -   For `input`, `layout` and `binds`, the **later** setting wins. The `include`
     line must be **after** the user's settings, so in practice at the end of
@@ -975,11 +1111,23 @@ No single place makes every Midgard value apply.
 -   For `output`, the **first** block wins. The `include` line must be
     **before** the user's block for the same output.
 
-A single include at the end works for all settings except an output that the
-user's config also configures: there Midgard's whole block is ignored. To cover
-that case, Midgard needs either a second include file for outputs near the top,
-or it must tell the user that their `output` block takes priority. That choice
-belongs to the task that builds the outputs page.
+A single include at the end of the user's config makes Midgard's values apply,
+with these exceptions:
+
+-   **An output that the user's config also configures.** Midgard's whole block
+    for it is ignored.
+-   **A key binding that the user spells differently**, such as `Super+X`
+    against Midgard's `Mod+X`, or `Alt+X` where `Mod` is Alt. The user's binding
+    wins, because it comes first (experiment 6).
+-   **A more specific `layout` setting of the user**: a `layout` block in an
+    `output` block or in a named workspace, or a window rule. It beats
+    Midgard's global `layout` value wherever the line is (experiment 11).
+
+To cover the first case, Midgard needs either a second include file for outputs
+near the top, or it must tell the user that their `output` block takes
+priority. A second file near the top would in turn make niri ignore the user's
+whole block for that output. That choice belongs to the task that builds the
+outputs page. No position of the line covers the third case.
 
 Other rules for the file Midgard writes:
 
@@ -988,8 +1136,8 @@ Other rules for the file Midgard writes:
 -   Use `include optional=true`, so a removed Midgard file does not break the
     config. niri 26.04 is the first version with `optional` (source).
 -   Write `border { on; ... }` when the border should be on.
--   Write an `xkb` block, `struts` or a pointer section **complete**: niri
-    replaces them whole.
+-   Write an `xkb` block or `struts` **complete**: niri replaces them whole.
+    The same holds for a pointer section (source, not run).
 
 ### What the user's own config can override
 
@@ -997,11 +1145,14 @@ With the `include` line at the end of the user's config:
 
 -   Anything written **after** the line wins over Midgard, for `input`,
     `layout` and `binds`.
+-   A `layout` block in the user's `output` block or named workspace, and a
+    window rule, win over Midgard's global `layout` even when written
+    **before** the line.
 -   An `output` block written **before** the line wins over Midgard's block for
     that monitor, whole: no value of Midgard's block applies.
--   Where niri replaces a value whole (`xkb`, `struts`, pointer sections),
-    Midgard's block also drops the user's earlier values in it, including ones
-    Midgard does not manage.
+-   Where niri replaces a value whole (`xkb`, `struts`, and by the source the
+    pointer sections), Midgard's block also drops the user's earlier values in
+    it, including ones Midgard does not manage.
 
 For key bindings:
 
@@ -1012,4 +1163,4 @@ For key bindings:
     include at the end, the user's `Super+X` beats Midgard's `Mod+X`. niri does
     not report it.
 -   An included file cannot remove a binding, only give the same keys another
-    action.
+    action (source, not run: niri has no syntax to unbind).
