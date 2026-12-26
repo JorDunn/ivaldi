@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+GenericName=Desktop Settings
+Comment=Customize the Midgard desktop
+Exec=midgard-settings
+Icon=preferences-system
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=theme;appearance;customize;midgard;
+StartupWMClass=io.nodetwo.Midgard.Settings

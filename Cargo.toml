@@ -9,8 +9,25 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
+# iced's default features without `x11` (Midgard runs on niri, so the app is Wayland only)
+# and `linux-theme-detection` (the theme comes from libmidgard). `advanced` is for the
+# focus stop in `src/focus.rs`. libmidgard's `live` turns on `tokio`.
+iced = { version = "0.14", default-features = false, features = [
+  "advanced",
+  "crisp",
+  "thread-pool",
+  "tiny-skia",
+  "tokio",
+  "wayland",
+  "web-colors",
+  "wgpu",
+] }
+# `tag` and `version` move together.
+libmidgard = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.5.0", version = "2.5.0", features = ["live"] }
 toml = { version = "1.2", default-features = false, features = ["parse", "std"] }
 
 [dev-dependencies]
 assert_cmd = "2"
+# Drives the window without a display. The same version as iced.
+iced_test = "0.14"
 tempfile = "3"

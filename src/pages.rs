@@ -1,0 +1,134 @@
+//! The pages of the window: the [`Page`] trait and the [`registry`].
+//!
+//! # Adding a page
+//!
+//! 1. Write the page in a module of its own under `src/pages/` and implement [`Page`].
+//! 2. Declare the module here and add one [`entry`] to [`registry`].
+//!
+//! The window lists the page, finds it in a search, draws its title and scrolls it. A page
+//! knows nothing about the window, and the window knows nothing about any one page.
+
+mod about;
+
+use std::any::Any;
+use std::sync::Arc;
+
+use iced::{Element, Subscription, Task};
+use midgard::{Icon, Theme};
+
+/// Every page, in the order of the list. The first one is open when the window opens.
+pub fn registry() -> Vec<Entry> {
+    vec![entry(about::About)]
+}
+
+/// One page of settings, with its own state and its own messages.
+///
+/// Only [`title`](Page::title) and [`view`](Page::view) are required. The UI thread runs
+/// every method, so none of them may wait or touch a file: return a [`Task`] for that.
+pub trait Page: 'static {
+    /// What the page's controls and tasks send. Only this page gets it, in
+    /// [`update`](Page::update). A page without messages uses
+    /// [`Infallible`](std::convert::Infallible).
+    type Message: Clone + Send + Sync + 'static;
+
+    /// The page's name, for the list and for the heading above the page.
+    fn title(&self) -> &str;
+
+    /// The icon in the list.
+    fn icon(&self) -> Option<Icon> {
+        None
+    }
+
+    /// More words that find the page in a search, such as the names of its settings. The
+    /// title already does.
+    fn keywords(&self) -> Vec<&str> {
+        Vec::new()
+    }
+
+    /// Runs each time the user opens the page: the place to load what it shows.
+    fn opened(&mut self) -> Task<Self::Message> {
+        Task::none()
+    }
+
+    /// Answers a message. It can arrive while another page is open, when a task of this
+    /// page ends late.
+    fn update(&mut self, message: Self::Message) -> Task<Self::Message> {
+        let _ = message;
+        Task::none()
+    }
+
+    /// Follows changes from outside the page. It runs only while the page is open.
+    fn subscription(&self) -> Subscription<Self::Message> {
+        Subscription::none()
+    }
+
+    /// Draws the page, without its title. Style it for
+    /// [`Chrome::Window`](midgard::Chrome::Window). The window scrolls it, so its height
+    /// must not be `Fill`. Every control has to take the keyboard focus: wrap one that
+    /// iced gives none, such as a button, in [`focusable`](crate::focus::focusable).
+    fn view<'a>(&'a self, theme: &'a Theme) -> Element<'a, Self::Message>;
+}
+
+/// A page in the [`registry`], with the type of its messages hidden.
+pub type Entry = Box<dyn AnyPage>;
+
+/// Puts a page in the [`registry`].
+pub fn entry(page: impl Page) -> Entry {
+    Box::new(page)
+}
+
+/// A message of some page. The window passes it back to the page that sent it.
+#[derive(Clone)]
+pub struct PageMessage(Arc<dyn Any + Send + Sync>);
+
+impl PageMessage {
+    fn new(message: impl Send + Sync + 'static) -> Self {
+        Self(Arc::new(message))
+    }
+}
+
+/// What the window calls: [`Page`] without its message type. Every [`Page`] has it, so
+/// never implement it by hand.
+pub trait AnyPage {
+    fn title(&self) -> &str;
+    fn icon(&self) -> Option<Icon>;
+    fn keywords(&self) -> Vec<&str>;
+    fn opened(&mut self) -> Task<PageMessage>;
+    fn update(&mut self, message: PageMessage) -> Task<PageMessage>;
+    fn subscription(&self) -> Subscription<PageMessage>;
+    fn view<'a>(&'a self, theme: &'a Theme) -> Element<'a, PageMessage>;
+}
+
+impl<P: Page> AnyPage for P {
+    fn title(&self) -> &str {
+        Page::title(self)
+    }
+
+    fn icon(&self) -> Option<Icon> {
+        Page::icon(self)
+    }
+
+    fn keywords(&self) -> Vec<&str> {
+        Page::keywords(self)
+    }
+
+    fn opened(&mut self) -> Task<PageMessage> {
+        Page::opened(self).map(PageMessage::new)
+    }
+
+    fn update(&mut self, message: PageMessage) -> Task<PageMessage> {
+        let message = message
+            .0
+            .downcast::<P::Message>()
+            .expect("the window gives a page only its own messages");
+        Page::update(self, Arc::unwrap_or_clone(message)).map(PageMessage::new)
+    }
+
+    fn subscription(&self) -> Subscription<PageMessage> {
+        Page::subscription(self).map(PageMessage::new)
+    }
+
+    fn view<'a>(&'a self, theme: &'a Theme) -> Element<'a, PageMessage> {
+        Page::view(self, theme).map(PageMessage::new)
+    }
+}
