@@ -1,5 +1,7 @@
-//! Customize the Midgard desktop. A placeholder for now: it
-//! only reports its version.
+//! Customize the Midgard desktop. There is no window yet: the program reports its version
+//! and checks page files.
+
+mod check_page;
 
 use std::process::ExitCode;
 
@@ -11,6 +13,9 @@ fn main() -> ExitCode {
         println!("{VERSION}");
         return ExitCode::SUCCESS;
     }
-    eprintln!("ivaldi: no settings are implemented yet; only --version works");
+    if args.first().is_some_and(|arg| arg == "check-page") {
+        return check_page::run(&args[1..]);
+    }
+    eprintln!("ivaldi: no settings are implemented yet; only --version and check-page work");
     ExitCode::FAILURE
 }
