@@ -13,16 +13,23 @@ const SECTION_KEYS: [&str; 3] = ["title", "help", "control"];
 /// See [`super::parse`].
 pub(super) fn read(source: &[u8]) -> Result<Page, Vec<Problem>> {
     let text = std::str::from_utf8(source).map_err(|error| {
-        let valid = String::from_utf8_lossy(&source[..error.valid_up_to()]);
-        let mut report = Report::new(&valid);
-        report.add(Some(valid.len()), "the file is not UTF-8");
+        // The whole file, so that a bad byte at the start of a line is on that line.
+        let lossy = String::from_utf8_lossy(source);
+        let mut report = Report::new(&lossy);
+        report.add(Some(error.valid_up_to()), "the file is not UTF-8");
         report.finish()
     })?;
     let mut report = Report::new(text);
     let document = match DeTable::parse(text) {
         Ok(document) => document,
         Err(error) => {
-            let message = error.message().replace(char::is_control, " ");
+            let mut message = error.message().replace(char::is_control, " ");
+            // The parser says where the second key is, but not which key it is.
+            if message == "duplicate key"
+                && let Some(key) = error.span().and_then(|span| key_name(&text[span]))
+            {
+                message = format!("{message} `{key}`");
+            }
             report.add(
                 error.span().map(|span| span.start),
                 format!("the file is not valid TOML: {message}"),
@@ -40,6 +47,14 @@ pub(super) fn read(source: &[u8]) -> Result<Page, Vec<Problem>> {
         Some(page) if problems.is_empty() => Ok(page),
         _ => Err(problems),
     }
+}
+
+/// The name of the key that is written as `written`, which may be quoted, on one line.
+fn key_name(written: &str) -> Option<String> {
+    let line = format!("{written} = 0");
+    let table = DeTable::parse(&line).ok()?;
+    let key = table.get_ref().keys().next()?;
+    Some(key.get_ref().escape_debug().to_string())
 }
 
 /// Checks `schema`. Gives `false` for a newer one, when nothing else in the file may be

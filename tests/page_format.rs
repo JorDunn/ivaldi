@@ -799,3 +799,56 @@ label = "Launcher"
     };
     assert_eq!(assert_valid(source), expected);
 }
+
+#[test]
+fn a_key_that_appears_twice_is_named() {
+    for (source, key) in [
+        (
+            format!("{HEAD}title = \"Again\" {MARK}\n{SECTION}"),
+            "title",
+        ),
+        // A quoted key is the same key.
+        (
+            format!("{HEAD}\"title\" = \"Again\" {MARK}\n{SECTION}"),
+            "title",
+        ),
+        (format!("{HEAD}a.b = 1\na.b = 2 {MARK}\n"), "b"),
+        (format!("{HEAD}a = {{ c = 1, c = 2 }} {MARK}\n"), "c"),
+        (format!("{HEAD}[twice]\n[twice] {MARK}\n"), "twice"),
+        // A line break in the name does not split the message.
+        (format!("\"a\\nb\" = 1\n\"a\\nb\" = 2 {MARK}\n"), r"a\nb"),
+    ] {
+        assert_fault(&source, key);
+    }
+}
+
+#[test]
+fn a_problem_is_never_on_a_line_past_the_end_of_the_file() {
+    for end in ["", "\n", "\n\n\n", "\r\n\r\n"] {
+        let source = format!("{HEAD}help = \"\"\"never closed{end}");
+        let problems = problems(&source);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(
+            problems[0].line,
+            Some(source.lines().count()),
+            "{problems:?} in {source:?}"
+        );
+    }
+}
+
+#[test]
+fn a_bad_byte_at_the_start_of_a_line_is_on_that_line() {
+    let mut source = HEAD.as_bytes().to_vec();
+    source.extend_from_slice(b"\xff\n");
+    let problems = parse(&source).unwrap_err();
+    assert_eq!(problems[0].line, Some(4), "{problems:?}");
+}
+
+#[test]
+fn a_section_or_control_entry_that_is_not_a_table_is_a_problem() {
+    assert_fault(&format!("{HEAD}section = [1] {MARK}\n"), "section");
+    assert_fault(
+        &format!("{HEAD}[[section]]\ncontrol = [1] {MARK}\n"),
+        "control",
+    );
+}

@@ -4,6 +4,8 @@ mod choices;
 mod number;
 mod string;
 
+use std::collections::BTreeSet;
+
 use super::table::{Report, Table, unknown_key};
 use super::text::is_key;
 use super::{Control, Kind};
@@ -62,27 +64,30 @@ const TYPES: [Type; 8] = [
 
 /// The keys that the controls read so far set.
 #[derive(Default)]
-pub(super) struct Keys(Vec<String>);
+pub(super) struct Keys(BTreeSet<String>);
 
 impl Keys {
     /// Adds `key`, or says why it cannot be beside the others.
     fn add(&mut self, key: &str) -> Result<(), String> {
-        let is_table_of = |table: &str, key: &str| {
-            key.strip_prefix(table)
-                .is_some_and(|rest| rest.starts_with('.'))
-        };
-        for other in &self.0 {
-            if other == key {
-                return Err(format!("`key` \"{key}\" is already used"));
-            }
-            if is_table_of(other, key) || is_table_of(key, other) {
-                return Err(format!(
-                    "`key` \"{key}\" and \"{other}\" cannot both be set: one is the table of \
-                     the other"
-                ));
-            }
+        if self.0.contains(key) {
+            return Err(format!("`key` \"{key}\" is already used"));
         }
-        self.0.push(key.to_owned());
+        // Look-ups, not a comparison with every key, which takes long in a large file.
+        let below = format!("{key}.");
+        let other = key
+            .match_indices('.')
+            .find_map(|(dot, _)| self.0.get(&key[..dot]))
+            .or_else(|| {
+                let next = self.0.range(below.clone()..).next();
+                next.filter(|other| other.starts_with(&below))
+            });
+        if let Some(other) = other {
+            return Err(format!(
+                "`key` \"{key}\" and \"{other}\" cannot both be set: one is the table of \
+                 the other"
+            ));
+        }
+        self.0.insert(key.to_owned());
         Ok(())
     }
 }
@@ -168,4 +173,28 @@ fn read_toggle(report: &mut Report, table: &Table) -> Option<Kind> {
     }
     let default = table.boolean(report, "default")?;
     Some(Kind::Toggle { default })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn many_keys_are_compared_without_reading_every_earlier_one() {
+        let mut keys = Keys::default();
+        let start = Instant::now();
+        for number in 0..200_000 {
+            assert_eq!(keys.add(&format!("group.k{number}")), Ok(()));
+            assert!(start.elapsed() < Duration::from_secs(10), "at key {number}");
+        }
+        assert!(keys.add("group.k7").unwrap_err().contains("already used"));
+        assert!(keys.add("group").unwrap_err().contains("table of"));
+        assert!(
+            keys.add("group.k7.deeper")
+                .unwrap_err()
+                .contains("table of")
+        );
+    }
 }

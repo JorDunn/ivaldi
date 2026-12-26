@@ -234,3 +234,34 @@ fn the_check_needs_no_display_and_leaves_user_settings_alone() {
         );
     }
 }
+
+#[test]
+fn a_file_name_with_a_line_break_still_gives_one_line_per_problem() {
+    let name = "a\nb\rc\u{2028}d.toml";
+    let shown = r"a\nb\rc\u{2028}d.toml";
+    let dir = tempfile::tempdir().unwrap();
+    // Two problems: no `title`, and a bad `schema` on line 1.
+    let source = VALID
+        .replace("schema = 1", "schema = 0")
+        .replace("title = \"Example\"\n", "");
+    fs::write(dir.path().join(name), source).unwrap();
+
+    let (code, stderr) = check_page(dir.path(), &[name]);
+    assert_eq!(code, Some(1), "{stderr:?}");
+    assert!(!stderr.contains(['\r', '\u{2028}']), "{stderr:?}");
+    let lines: Vec<_> = stderr
+        .lines()
+        .map(|problem| split_problem(shown, problem).0)
+        .collect();
+    assert_eq!(lines, [None, Some(1)], "{stderr:?}");
+}
+
+#[test]
+fn a_missing_file_with_a_line_break_in_its_name_gives_one_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, stderr) = check_page(dir.path(), &["a\nb\r.toml"]);
+    assert_eq!(code, Some(2), "{stderr:?}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
+    assert!(!stderr.contains('\r'), "{stderr:?}");
+    assert!(stderr.contains(r"a\nb\r.toml"), "{stderr:?}");
+}

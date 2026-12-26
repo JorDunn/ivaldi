@@ -1,5 +1,7 @@
 //! The rules of `choice` and `list`, which offer a set of values.
 
+use std::collections::BTreeSet;
+
 use super::super::table::{Report, Table};
 use super::super::text::is_saveable;
 use super::super::{Choice, Kind};
@@ -9,14 +11,22 @@ const CHOICE_KEYS: [&str; 2] = ["value", "label"];
 /// The entries of `choices`.
 struct Choices {
     list: Vec<Choice>,
+    /// The values of `list`, to find one without reading them all.
+    values: BTreeSet<String>,
     /// Whether every value could be read. Only then can a `default` be compared with
     /// them, without reporting one fault twice.
     complete: bool,
 }
 
 impl Choices {
+    /// Adds `choice`, whose value is not there yet.
+    fn add(&mut self, choice: Choice) {
+        self.values.insert(choice.value.clone());
+        self.list.push(choice);
+    }
+
     fn has(&self, value: &str) -> bool {
-        self.list.iter().any(|choice| choice.value == value)
+        self.values.contains(value)
     }
 }
 
@@ -29,6 +39,7 @@ fn read_choices(report: &mut Report, table: &Table) -> Choices {
         .map_or(0, |array| array.len());
     let mut choices = Choices {
         list: Vec::new(),
+        values: BTreeSet::new(),
         complete: written > 0 && written == entries.len(),
     };
     for entry in &entries {
@@ -49,7 +60,7 @@ fn read_choices(report: &mut Report, table: &Table) -> Choices {
                 format!("`value` \"{value}\" is already in `choices`"),
             ),
             // A missing label is reported, so the page is not used.
-            Some(value) => choices.list.push(Choice {
+            Some(value) => choices.add(Choice {
                 value: value.to_owned(),
                 label: label.unwrap_or_default(),
             }),
@@ -92,11 +103,12 @@ pub(super) fn read_list(report: &mut Report, table: &Table) -> Option<Kind> {
         table.missing(report, "default");
     }
     let mut default: Vec<String> = Vec::new();
+    let mut seen = BTreeSet::new();
     for entry in table.array(report, "default").unwrap_or_default() {
         let offset = Some(entry.span().start);
         match entry.get_ref().as_str() {
             None => report.add(offset, "`default` must hold only strings"),
-            Some(value) if default.iter().any(|earlier| earlier == value) => {
+            Some(value) if !seen.insert(value) => {
                 report.add(offset, "`default` must hold each value only once");
             }
             Some(value) => {
@@ -111,4 +123,34 @@ pub(super) fn read_list(report: &mut Report, table: &Table) -> Option<Kind> {
         default,
         choices: choices.list,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn many_values_are_looked_up_without_reading_every_earlier_one() {
+        let mut choices = Choices {
+            list: Vec::new(),
+            values: BTreeSet::new(),
+            complete: true,
+        };
+        let start = Instant::now();
+        for number in 0..200_000 {
+            let value = format!("v{number}");
+            assert!(!choices.has(&value));
+            choices.add(Choice {
+                value,
+                label: String::new(),
+            });
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "at value {number}"
+            );
+        }
+        assert!(choices.has("v7"));
+    }
 }
