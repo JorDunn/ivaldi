@@ -9,7 +9,20 @@ changing how the whole desktop looks and behaves.
 
 ## Status
 
-There is no window yet. The program answers `--version` and checks page files.
+The settings window opens with one page so far, About, which shows the version and the
+current theme. It follows theme and mode changes while it is open.
+
+A search field above the page list finds pages by title and by keyword. Everything works
+from the keyboard:
+
+| Key | What it does |
+|---|---|
+| Tab, Shift+Tab | Go to the next or previous control |
+| Up, Down, Home, End | Move in the page list |
+| Enter, Space | Open the page, or press the button, that has the focus |
+| Ctrl+F | Go to the search field and select its text |
+
+To add a page, see the top of [`src/pages.rs`](src/pages.rs).
 
 An app describes its settings in a page file, whose format is in
 [docs/PAGE-FORMAT.md](docs/PAGE-FORMAT.md). The app's repo can test that file:
@@ -23,8 +36,7 @@ problem, and 2 if the file cannot be read or the arguments are wrong. The comman
 display and reads and writes no settings. See
 [Checking a file](docs/PAGE-FORMAT.md#checking-a-file).
 
-Planned: one window that brings together the settings of every part of the desktop,
-such as:
+Planned: pages for the settings of every part of the desktop, such as:
 
 - appearance: theme, light or dark mode
 - wallpaper: desktop, lock screen and greeter
