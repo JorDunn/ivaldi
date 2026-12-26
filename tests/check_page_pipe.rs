@@ -130,3 +130,47 @@ fn an_unnamed_pipe_whose_writer_has_ended_is_still_read() {
         .unwrap();
     assert_eq!(finish(child), (Some(0), String::new()));
 }
+
+/// An empty file is invalid, and each of its problems names it.
+#[track_caller]
+fn assert_read_as_empty(file: &Path, (code, stderr): (Option<i32>, String)) {
+    assert_eq!(code, Some(1), "{stderr}");
+    let start = format!("{}:", file.display());
+    assert!(!stderr.is_empty(), "no problem");
+    assert!(
+        stderr.lines().all(|line| line.starts_with(&start)),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_named_pipe_whose_writer_sends_nothing_is_an_empty_file() {
+    for held in [Duration::ZERO, SLOW] {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = named_pipe(dir.path());
+        let child = check_page(&pipe);
+        let to = pipe.clone();
+        let writer = thread::spawn(move || {
+            let to = OpenOptions::new().write(true).open(to).unwrap();
+            thread::sleep(held);
+            drop(to);
+        });
+        assert_read_as_empty(&pipe, finish(child));
+        writer.join().unwrap();
+    }
+}
+
+#[test]
+fn an_unnamed_pipe_whose_writer_sends_nothing_is_an_empty_file() {
+    let file = Path::new("/dev/stdin");
+    for held in [Duration::ZERO, SLOW] {
+        let mut child = check_page(file);
+        let to = child.stdin.take().unwrap();
+        let writer = thread::spawn(move || {
+            thread::sleep(held);
+            drop(to);
+        });
+        assert_read_as_empty(file, finish(child));
+        writer.join().unwrap();
+    }
+}

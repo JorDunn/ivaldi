@@ -852,3 +852,12 @@ fn a_section_or_control_entry_that_is_not_a_table_is_a_problem() {
         "control",
     );
 }
+
+#[test]
+fn a_quote_in_a_key_is_shown_as_it_is() {
+    for key in ["it's", "say \"x\""] {
+        let quoted = format!("\"{}\"", key.replace('"', "\\\""));
+        assert_fault(&format!("{HEAD}{quoted} = 1 {MARK}\n{SECTION}"), key);
+        assert_fault(&format!("{HEAD}{quoted} = 1\n{quoted} = 2 {MARK}\n"), key);
+    }
+}

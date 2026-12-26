@@ -2,26 +2,22 @@
 //! codes and the form of its messages, which other repos' tests rely on.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ivaldi::page::{self, Problem};
 
 const INVALID: u8 = 1;
 const NOT_CHECKED: u8 = 2;
 
-/// Linux's `O_NONBLOCK`, which the standard library does not name. The value is that of
-/// x86-64 and AArch64.
-const O_NONBLOCK: i32 = 0o4000;
-/// How long a pipe that has given nothing may take to get a writer.
+/// How long a named pipe may take to be opened for writing.
 const WRITER_WAIT: Duration = Duration::from_secs(1);
-/// The pause before another try to read a file that has nothing yet.
-const RETRY: Duration = Duration::from_millis(10);
 
 /// Checks the file that `args`, the arguments after `check-page`, names.
 pub fn run(args: &[OsString]) -> ExitCode {
@@ -53,36 +49,30 @@ pub fn run(args: &[OsString]) -> ExitCode {
     ExitCode::from(INVALID)
 }
 
-/// Reads all of `file`. A pipe is read until its writer closes it, but one that nothing
-/// writes to is an error and not a wait without end.
+/// Reads all of `file`. A named pipe that nothing opens for writing is an error and not
+/// a wait without end.
 fn read(file: &Path) -> io::Result<Vec<u8>> {
-    // A plain open of a named pipe waits for a writer, so the file is opened without
-    // waiting, and its type is then asked of what was opened.
-    let mut opened: File = OpenOptions::new()
-        .read(true)
-        .custom_flags(O_NONBLOCK)
-        .open(file)?;
-    let is_pipe = opened.metadata()?.file_type().is_fifo();
-    let start = Instant::now();
-    let mut contents = Vec::new();
-    let mut part = [0; 8192];
-    loop {
-        match opened.read(&mut part) {
-            // A pipe also reads as ended while it has no writer yet.
-            Ok(0) if is_pipe && contents.is_empty() => {
-                if start.elapsed() >= WRITER_WAIT {
-                    return Err(io::Error::other("nothing writes to the pipe"));
-                }
-                thread::sleep(RETRY);
-            }
-            Ok(0) => return Ok(contents),
-            Ok(length) => contents.extend_from_slice(&part[..length]),
-            // The writer has not written the next part yet.
-            Err(error) if error.kind() == ErrorKind::WouldBlock => thread::sleep(RETRY),
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
+    // The open of such a pipe waits for a writer, so another thread does it. One that
+    // still waits ends with the program.
+    let (opened, is_open) = mpsc::channel();
+    let path = file.to_owned();
+    let reader = thread::spawn(move || {
+        let file = File::open(path);
+        let _ = opened.send(());
+        let mut contents = Vec::new();
+        file?.read_to_end(&mut contents)?;
+        Ok(contents)
+    });
+    // Only the open of a pipe has a time limit. Any other slow file is waited for, and
+    // so is a writer that has opened the pipe.
+    if is_open.recv_timeout(WRITER_WAIT) == Err(RecvTimeoutError::Timeout)
+        && fs::metadata(file).is_ok_and(|found| found.file_type().is_fifo())
+    {
+        return Err(io::Error::other("nothing opened the pipe for writing"));
     }
+    reader
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 /// The name of `file` as it was given, but with its line breaks and other control

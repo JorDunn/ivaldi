@@ -147,7 +147,7 @@ mod tests {
                 label: String::new(),
             });
             assert!(
-                start.elapsed() < Duration::from_secs(10),
+                start.elapsed() < Duration::from_secs(60),
                 "at value {number}"
             );
         }

@@ -3,7 +3,7 @@
 use toml::de::{DeTable, DeValue};
 
 use super::control::{self, Keys};
-use super::table::{Report, Table, integer};
+use super::table::{Report, Table, integer, shown_key};
 use super::text::{is_name, is_text};
 use super::{Page, Problem, SCHEMA, Section};
 
@@ -54,7 +54,7 @@ fn key_name(written: &str) -> Option<String> {
     let line = format!("{written} = 0");
     let table = DeTable::parse(&line).ok()?;
     let key = table.get_ref().keys().next()?;
-    Some(key.get_ref().escape_debug().to_string())
+    Some(shown_key(key.get_ref()))
 }
 
 /// Checks `schema`. Gives `false` for a newer one, when nothing else in the file may be
