@@ -11,6 +11,9 @@ fn main() -> ExitCode {
         println!("{VERSION}");
         return ExitCode::SUCCESS;
     }
+    if args.first().is_some_and(|arg| arg == "check-page") {
+        todo!("check the page file in {:?}", &args[1..]);
+    }
     eprintln!("ivaldi: no settings are implemented yet; only --version works");
     ExitCode::FAILURE
 }
