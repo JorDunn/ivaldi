@@ -47,7 +47,9 @@ cargo test --workspace
 
 ## Labels
 
-None
+| Label        | Meaning                                   |
+| ------------ | ----------------------------------------- |
+| `lock:cargo` | Changes `Cargo.toml` or `Cargo.lock`.     |
 
 ## Needs human
 
