@@ -1,6 +1,7 @@
 # ivaldi
 
-Settings for the Midgard desktop environment.
+Customize the Midgard desktop: a graphical app, in the spirit of GNOME Tweaks, for
+changing how the whole desktop looks and behaves.
 
 - Program and package: `ivaldi`
 - Alias: `midgard-settings`
@@ -10,9 +11,14 @@ Settings for the Midgard desktop environment.
 
 Nothing is implemented yet. The program only answers `--version`.
 
-The plan is a command-line tool first and a settings window later. Wallpaper comes
-first (desktop, lock screen and greeter together), then the theme and light or dark
-mode.
+Planned: one window that brings together the settings of every part of the desktop,
+such as:
+
+- appearance: theme, light or dark mode
+- wallpaper: desktop, lock screen and greeter
+- panel
+- lock screen
+- session: idle, sleep and locking
 
 ## Releases
 

@@ -3,7 +3,7 @@ name = "ivaldi"
 # The `-dev` suffix holds releases: release-plz.yml skips prerelease versions.
 version = "0.1.0-dev"
 edition = "2024"
-description = "Settings for the Midgard desktop environment"
+description = "Customize the Midgard desktop"
 repository = "https://github.com/JorDunn/ivaldi"
 license = "MIT OR Apache-2.0"
 publish = false

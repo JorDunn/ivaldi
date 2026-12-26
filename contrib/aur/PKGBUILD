@@ -9,7 +9,7 @@
 pkgname=ivaldi
 pkgver=@PKGVER@
 pkgrel=1
-pkgdesc='Settings for the Midgard desktop environment'
+pkgdesc='Customize the Midgard desktop'
 arch=('x86_64' 'aarch64')
 url='https://github.com/JorDunn/ivaldi'
 license=('MIT OR Apache-2.0')

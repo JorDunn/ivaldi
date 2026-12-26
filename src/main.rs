@@ -1,4 +1,4 @@
-//! Settings for the Midgard desktop environment. A placeholder for now: it
+//! Customize the Midgard desktop. A placeholder for now: it
 //! only reports its version.
 
 use std::process::ExitCode;
