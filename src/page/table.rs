@@ -12,6 +12,8 @@ pub(super) type Value<'a> = Spanned<DeValue<'a>>;
 /// The problems found so far, and the source that gives them their lines.
 pub(super) struct Report<'a> {
     source: &'a str,
+    /// Where each line break is, in order. A look-up here does not read the file again.
+    newlines: Vec<usize>,
     problems: Vec<Problem>,
 }
 
@@ -19,14 +21,17 @@ impl<'a> Report<'a> {
     pub(super) fn new(source: &'a str) -> Self {
         Self {
             source,
+            newlines: source.match_indices('\n').map(|(at, _)| at).collect(),
             problems: Vec::new(),
         }
     }
 
     /// The line that holds the byte at `offset`, counted from 1.
     pub(super) fn line(&self, offset: usize) -> usize {
-        let before = &self.source.as_bytes()[..offset.min(self.source.len())];
-        before.iter().filter(|&&byte| byte == b'\n').count() + 1
+        let line = self.newlines.partition_point(|&at| at < offset) + 1;
+        // The end of the file is on its last line, not on one after the last line break.
+        let lines = self.newlines.len() + usize::from(!self.source.ends_with('\n'));
+        line.min(lines.max(1))
     }
 
     /// Records a problem at the byte `offset`, or without a line.
@@ -170,10 +175,37 @@ impl<'t, 'a> Table<'t, 'a> {
 
 pub(super) fn unknown_key(key: &str) -> String {
     // A quoted TOML key may hold a line break, and a problem is one line.
-    format!("`{}` is not a known key", key.escape_debug())
+    format!("`{}` is not a known key", shown_key(key))
+}
+
+/// `key` on one line, with its quotes as they are.
+pub(super) fn shown_key(key: &str) -> String {
+    let escaped = key.escape_debug().to_string();
+    escaped.replace("\\'", "'").replace("\\\"", "\"")
 }
 
 /// The value of a TOML integer, if it fits 64 bits.
 pub(super) fn integer(value: &DeInteger) -> Option<i64> {
     i64::from_str_radix(value.as_str(), value.radix()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn many_problems_find_their_lines_without_reading_the_file_each_time() {
+        const LINES: usize = 100_000;
+        let source = "k = 1\n".repeat(LINES);
+        let report = Report::new(&source);
+        // The limit is far above what an index needs, also on a loaded computer, and far
+        // below what counting from the start of the file each time needs.
+        let start = Instant::now();
+        for line in 0..LINES {
+            assert_eq!(report.line(line * 6), line + 1);
+            assert!(start.elapsed() < Duration::from_secs(60), "at line {line}");
+        }
+    }
 }

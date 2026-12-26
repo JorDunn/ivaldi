@@ -325,6 +325,7 @@ ivaldi check-page <file>
 
 The command applies every rule in this document to the contents of the file. A file that
 passes also loads in the window. It opens no window, and reads and writes no user settings.
+A named pipe that nothing opens for writing within one second counts as unreadable.
 
 | Exit code | Meaning | stderr |
 |---|---|---|
