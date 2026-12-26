@@ -108,7 +108,8 @@ Each control sets one key. Every control type has these keys:
 | `default` | depends on the type | see [Default and unset](#default-and-unset) | The value the app uses when the key is not set |
 | `unset-label` | text | no | What to show for a key that is not set and has no `default` |
 
-If a change does not apply at once in the running app, `help` must say when it does.
+If a change does not apply at once in the running app, the `help` of the control, its section
+or the page must say when it does.
 
 ### Table and key
 
@@ -135,6 +136,8 @@ default. The page file tells `ivaldi` what that default is:
   means "off": leave out `default`. The control then shows `unset-label`, or a general text
   such as "Not set" without one. `toggle` and `list` cannot show this, so they always need
   a `default`.
+
+A `default` that is a string must not contain a line break or another control character.
 
 `unset-label` together with `default` is an error.
 
@@ -184,10 +187,11 @@ No other keys.
 | `custom` | boolean | no, `false` | The user may also type another value |
 
 Each entry of `choices` has two required keys: `value`, the string that is saved, and
-`label`, the text that the user sees. A `value` must not be empty and may appear only once.
+`label`, the text that the user sees. A `value` must not be empty, must not contain a line break or another control
+character, and may appear only once.
 
 `default` must be one of the values. With `custom = true` it may be any string that is not
-empty.
+empty and is one line.
 
 ```toml
 [[section.control]]
@@ -232,6 +236,9 @@ No other keys. The value is one line. A `default` must not be empty.
 | Key | Type | Required | Meaning |
 |---|---|---|---|
 | `extensions` | array of strings | no | `file` only: the file types that the file picker offers, such as `["png", "jpg"]`, in lowercase and without a dot |
+
+`extensions` has at least one entry, and each entry has only lowercase ASCII letters and
+digits. Leave the key out to offer every file.
 
 A path starts with `/`, or with `~/` for the user's home folder. `ivaldi` refuses any other
 path. The picker saves a path that starts with `/`, and a typed path is saved as typed, so
@@ -287,7 +294,8 @@ the same as `table`: the panel ships `panel.toml`. It has only lowercase ASCII l
 digits and `-` before `.toml`. Files with other names and files in subfolders are ignored.
 
 **When two folders have a file with the same name, the first one wins.** The files are not
-merged. If the first one has an error, the later one is not used in its place. To try a
+merged. If the first one is invalid or has a newer `schema`, the later one is not used in
+its place. To try a
 changed page, put a copy in the user folder.
 
 A page file never replaces a page that is built into `ivaldi`, whatever its name is.
@@ -332,8 +340,8 @@ known, and the key at fault:
 <file>: <message>
 ```
 
-A file that is not valid TOML gives a single problem, because nothing after it can be read.
-So does a file with a newer `schema`. The wording of the messages may change, so a test
+A file that is not UTF-8 or not valid TOML is invalid, so the exit code is 1. It gives a
+single problem, because nothing after it can be read. So does a file with a newer `schema`. The wording of the messages may change, so a test
 should rely only on the exit code and on this form.
 
 The command does not check the file's name or folder. It also cannot know whether the app

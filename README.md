@@ -9,7 +9,19 @@ changing how the whole desktop looks and behaves.
 
 ## Status
 
-Nothing is implemented yet. The program only answers `--version`.
+There is no window yet. The program answers `--version` and checks page files.
+
+An app describes its settings in a page file, whose format is in
+[docs/PAGE-FORMAT.md](docs/PAGE-FORMAT.md). The app's repo can test that file:
+
+```bash
+ivaldi check-page panel.toml
+```
+
+The exit code is 0 for a valid file, 1 for an invalid one, with one line on stderr for each
+problem, and 2 if the file cannot be read or the arguments are wrong. The command needs no
+display and reads and writes no settings. See
+[Checking a file](docs/PAGE-FORMAT.md#checking-a-file).
 
 Planned: one window that brings together the settings of every part of the desktop,
 such as:

@@ -3,6 +3,11 @@
 //! `docs/PAGE-FORMAT.md` is the contract. This module has no UI code and does not
 //! read files or arguments.
 
+mod control;
+mod file;
+mod table;
+mod text;
+
 /// The newest version of the page format that this program reads.
 pub const SCHEMA: i64 = 1;
 
@@ -97,8 +102,8 @@ pub struct Choice {
 ///
 /// # Errors
 ///
-/// Returns every problem in the file. A file that is not UTF-8 or not TOML, or that has
-/// a newer `schema`, gives a single problem.
+/// Returns every problem in the file, in the order of their lines. A file that is not
+/// UTF-8 or not TOML, or that has a newer `schema`, gives a single problem.
 pub fn parse(source: &[u8]) -> Result<Page, Vec<Problem>> {
-    todo!("parse a page file of {} bytes", source.len())
+    file::read(source)
 }
