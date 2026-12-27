@@ -470,7 +470,7 @@ fn a_stuck_color_scheme_holds_up_no_save_and_gets_the_newest_mode() {
     let light = Preference::Fixed(Mode::Light);
     save_choice(&mut page, move |choice| choice.mode = dark);
     assert_eq!(modes.recv_timeout(LIMIT), Ok(dark));
-    for mode in [light, dark, light, Preference::Auto] {
+    for mode in [light, dark, Preference::Auto] {
         save_choice(&mut page, move |choice| choice.mode = mode);
     }
     save_choice(&mut page, |choice| "classic".clone_into(&mut choice.theme));
@@ -481,7 +481,7 @@ fn a_stuck_color_scheme_holds_up_no_save_and_gets_the_newest_mode() {
     assert!(store.finish(LIMIT));
     // Only the newest of the modes that waited. `auto` writes nothing, so it takes the
     // place of none.
-    assert_eq!(modes.try_iter().collect::<Vec<_>>(), [light]);
+    assert_eq!(modes.try_iter().collect::<Vec<_>>(), [dark]);
 }
 
 fn ids(themes: &[Installed]) -> Vec<&str> {
