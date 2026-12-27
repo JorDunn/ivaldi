@@ -15,7 +15,7 @@ name = "network_helper"
 [dependencies]
 # WireGuard keys are Base64 text.
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
-# `StreamExt` and `FutureExt`, to watch for a caller that leaves the bus.
+# `StreamExt`, to watch for a caller that leaves the bus.
 futures-util = { version = "0.3", default-features = false }
 # System calls that `std` does not offer: `openat2`, `O_TMPFILE`, `linkat`, `renameat2`
 # and a netlink socket. With it, the helper needs no `unsafe` code of its own.

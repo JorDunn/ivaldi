@@ -27,7 +27,7 @@ pub struct Place {
     pub owner: u32,
     /// The group that may read the files with keys. `None` if the system does not have it.
     pub key_group: Option<u32>,
-    /// How long networkd may take to carry out a change.
+    /// How long each step that waits for networkd may take. A change has several.
     pub patience: Duration,
 }
 

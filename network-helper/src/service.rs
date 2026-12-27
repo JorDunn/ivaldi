@@ -1,12 +1,14 @@
 //! The service on the bus, from its start to its exit.
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
+use tokio::time::sleep;
 use zbus::Connection;
 
 use crate::activity::Activity;
@@ -25,6 +27,9 @@ const ROOT: u32 = 0;
 /// networkd runs as a user of this group, and reads the files with keys through it.
 const KEY_GROUP: &str = "systemd-network";
 const GROUPS: &str = "/etc/group";
+/// How long the answers may take once the helper was told to stop and no change runs. It is
+/// far below the time that systemd gives a service to stop.
+const ANSWERS: Duration = Duration::from_secs(5);
 
 /// Everything that differs between the installed program and a trial run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +38,8 @@ pub struct Setup {
     pub place: Place,
     /// How long to wait for another call before the helper exits.
     pub idle: Duration,
+    /// How long to wait, after the helper gave up its name, for a call that is on its way.
+    pub last_calls: Duration,
 }
 
 impl Setup {
@@ -52,6 +59,7 @@ impl Setup {
                 patience: Duration::from_secs(10),
             },
             idle: Duration::from_secs(60),
+            last_calls: Duration::from_millis(50),
         }
     }
 }
@@ -68,19 +76,30 @@ fn group_number(groups: &str, name: &str) -> Option<u32> {
 pub async fn run(setup: Setup, kernel: impl DeleteLink + 'static) -> zbus::Result<()> {
     let mut terminate = signal(SignalKind::terminate())
         .map_err(|error| zbus::Error::InputOutput(Arc::new(error)))?;
+    run_until(setup, kernel, async move {
+        terminate.recv().await;
+    })
+    .await
+}
 
+/// [`run`], with the request to stop given as a future in place of `SIGTERM`.
+pub async fn run_until(
+    setup: Setup,
+    kernel: impl DeleteLink + 'static,
+    stop: impl Future<Output = ()>,
+) -> zbus::Result<()> {
     let connection = connect(&setup.bus).await?;
     let changes = Changes::new(setup.place, NetworkdOnBus::new(connection.clone()), kernel);
     changes.clean_up();
     let changes = Arc::new(Mutex::new(changes));
     let activity = Activity::default();
-    let stopping = Arc::new(AtomicBool::new(false));
+    let stopping = watch::Sender::new(false);
     let interface = Interface {
         changes: Arc::clone(&changes),
         authority: Polkit::new(connection.clone()),
         waiting: Waiting::default(),
         activity: activity.clone(),
-        stopping: Arc::clone(&stopping),
+        stopping: stopping.clone(),
     };
     connection
         .object_server()
@@ -89,23 +108,45 @@ pub async fn run(setup: Setup, kernel: impl DeleteLink + 'static) -> zbus::Resul
     // The name comes last, so that no call arrives before the interface is there.
     connection.request_name(BUS_NAME).await?;
 
-    let idle = async {
-        activity.finished(setup.idle).await;
-        // From here on, the bus starts a new helper for a new call. A call that is already
-        // on its way still gets its answer.
-        connection.release_name(BUS_NAME).await?;
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut stop = pin!(stop);
+    let told = tokio::select! {
+        () = activity.finished(setup.idle) => false,
+        () = &mut stop => true,
+    };
+    // Calls that wait are refused from here on.
+    stopping.send_replace(told);
+    let mut leave = pin!(async {
+        // The bus starts a new helper for a new call. A call that is already on its way
+        // still gets its answer.
+        if let Err(error) = connection.release_name(BUS_NAME).await {
+            eprintln!("Cannot give up the name on the bus: {error}");
+        }
+        sleep(setup.last_calls).await;
         activity.quiet().await;
-        zbus::Result::Ok(())
+    });
+    if !told {
+        // systemd tells the service to stop as soon as the name is gone, so this is where
+        // the request to stop usually arrives.
+        tokio::select! {
+            () = &mut leave => return Ok(()),
+            () = &mut stop => stopping.send_replace(true),
+        };
+    }
+    leave_when_told(&changes, leave).await;
+    Ok(())
+}
+
+/// Waits for `leave`, which ends when every call has its answer, but not for ever.
+async fn leave_when_told<T>(changes: &Mutex<T>, leave: impl Future<Output = ()>) {
+    let limit = async {
+        // A change that runs is never cut short: it is finished or undone first. No other
+        // one starts, so the lock is not needed after this.
+        drop(changes.lock().await);
+        sleep(ANSWERS).await;
     };
     tokio::select! {
-        result = idle => result,
-        _ = terminate.recv() => {
-            // A change that runs is finished or undone first. Calls that wait are refused.
-            stopping.store(true, Ordering::SeqCst);
-            let _changes = changes.lock().await;
-            Ok(())
-        }
+        () = leave => {}
+        () = limit => eprintln!("Stopping with a call that has no answer"),
     }
 }
 
@@ -125,6 +166,36 @@ mod tests {
         assert_eq!(setup.place.owner, 0);
         assert_eq!(setup.place.key_group, Some(981));
         assert_eq!(setup.idle, Duration::from_secs(60));
+    }
+
+    /// How long [`leave_when_told`] takes with these two.
+    async fn waited(changes: &Arc<Mutex<()>>, leave: impl Future<Output = ()>) -> Duration {
+        let start = tokio::time::Instant::now();
+        leave_when_told(changes, leave).await;
+        start.elapsed()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_that_is_never_sent_does_not_keep_the_helper() {
+        let changes = Arc::default();
+        assert_eq!(waited(&changes, std::future::pending()).await, ANSWERS);
+        assert_eq!(
+            waited(&changes, std::future::ready(())).await,
+            Duration::ZERO
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_limit_starts_after_the_change_that_runs() {
+        let changes = Arc::new(Mutex::new(()));
+        let running = Arc::clone(&changes).lock_owned().await;
+        let change = Duration::from_secs(65);
+        tokio::spawn(async move {
+            tokio::time::sleep(change).await;
+            drop(running);
+        });
+        let waited = waited(&changes, std::future::pending()).await;
+        assert_eq!(waited, change + ANSWERS);
     }
 
     #[test]

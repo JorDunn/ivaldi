@@ -4,10 +4,9 @@
 //! the queue, ask polkit, take the lock, and only then look at the system.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Serialize, Serializer};
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{Mutex, MutexGuard, watch};
 use zbus::DBusError;
 use zbus::message::{Flags, Header, Message};
 use zbus::names::ErrorName;
@@ -71,7 +70,7 @@ pub struct Interface<N, D, A> {
     pub waiting: Waiting,
     pub activity: Activity,
     /// Set when the helper has to stop. A call that waits is then refused.
-    pub stopping: Arc<AtomicBool>,
+    pub stopping: watch::Sender<bool>,
 }
 
 /// The right to make one change. It holds the lock and the place in the queue.
@@ -91,21 +90,29 @@ where
     async fn list(
         &self,
         #[zbus(header)] header: Header<'_>,
-    ) -> Result<(Vec<WiredOut>, Vec<VpnOut>, String), Refused> {
+    ) -> Result<(Vec<WiredOut>, Vec<VpnOut>, Answered<String>), Refused> {
         let call = self.activity.begin();
         let result = async {
             let turn = self.turn(&header, Action::Read, None).await?;
             turn.changes.list()
         };
-        let saved = answer(call, result.await)?.value;
+        let Answered {
+            value: saved,
+            _call,
+        } = answer(call, result.await)?;
         let hotspot = saved
             .hotspot
             .map(|interface| interface.as_str().to_owned())
             .unwrap_or_default();
+        // A tuple, so that the interface keeps its three arguments. The last one holds the
+        // call until all are sent.
         Ok((
             saved.wired.into_iter().map(WiredOut::from).collect(),
             saved.vpns.into_iter().map(VpnOut::from).collect(),
-            hotspot,
+            Answered {
+                value: hotspot,
+                _call,
+            },
         ))
     }
 
@@ -116,7 +123,7 @@ where
         ipv4: IpText,
         ipv6: IpText,
         dns: Vec<String>,
-    ) -> Result<(), Refused> {
+    ) -> Result<Answered<()>, Refused> {
         let call = self.activity.begin();
         let result = async {
             let wired = Wired::new(
@@ -129,14 +136,14 @@ where
             let turn = self.turn(&header, Action::SetWired, detail).await?;
             turn.changes.set_wired(&wired).await
         };
-        answer(call, result.await).map(drop)
+        answer(call, result.await)
     }
 
     async fn remove_wired(
         &self,
         #[zbus(header)] header: Header<'_>,
         interface: String,
-    ) -> Result<(), Refused> {
+    ) -> Result<Answered<()>, Refused> {
         let call = self.activity.begin();
         let result = async {
             let interface = InterfaceName::parse(&interface)?;
@@ -144,7 +151,7 @@ where
             let turn = self.turn(&header, Action::SetWired, detail).await?;
             turn.changes.remove_wired(&interface).await
         };
-        answer(call, result.await).map(drop)
+        answer(call, result.await)
     }
 
     #[allow(clippy::too_many_arguments, reason = "the D-Bus method has these")]
@@ -186,7 +193,7 @@ where
         &self,
         #[zbus(header)] header: Header<'_>,
         name: String,
-    ) -> Result<(), Refused> {
+    ) -> Result<Answered<()>, Refused> {
         let call = self.activity.begin();
         let result = async {
             let name = VpnName::parse(&name)?;
@@ -194,7 +201,7 @@ where
             let turn = self.turn(&header, Action::SetWireGuard, detail).await?;
             turn.changes.remove_vpn(&name).await
         };
-        answer(call, result.await).map(drop)
+        answer(call, result.await)
     }
 
     /// An empty interface removes the hotspot's file.
@@ -202,7 +209,7 @@ where
         &self,
         #[zbus(header)] header: Header<'_>,
         interface: String,
-    ) -> Result<(), Refused> {
+    ) -> Result<Answered<()>, Refused> {
         let call = self.activity.begin();
         let result = async {
             let interface = match interface.as_str() {
@@ -216,7 +223,7 @@ where
                 None => turn.changes.remove_hotspot().await,
             }
         };
-        answer(call, result.await).map(drop)
+        answer(call, result.await)
     }
 }
 
@@ -249,14 +256,24 @@ impl<N, D, A: Authority> Interface<N, D, A> {
             detail,
             may_prompt,
         };
-        match self.authority.ask(question).await {
+        let mut stopping = self.stopping.subscribe();
+        let answer = tokio::select! {
+            biased;
+            // A helper that stops makes no new change, so the prompt's answer is not needed.
+            // The sender lives as long as `self`, so this wait never fails.
+            () = async { drop(stopping.wait_for(|stopping| *stopping).await) } => {
+                return Err(Error::Busy);
+            }
+            answer = self.authority.ask(question) => answer,
+        };
+        match answer {
             Answer::Yes => {}
             Answer::No => return Err(Error::AccessDenied),
             Answer::NeedsPassword => return Err(Error::InteractiveAuthorizationRequired),
         }
 
         let changes = self.changes.lock().await;
-        if self.stopping.load(Ordering::SeqCst) {
+        if *self.stopping.borrow() {
             return Err(Error::Busy);
         }
         Ok(Turn {
@@ -267,8 +284,8 @@ impl<N, D, A: Authority> Interface<N, D, A> {
 }
 
 /// An answer that holds its [`Call`] until zbus has sent it, so that the helper does not exit
-/// before. `AddWireGuard` needs this, because the helper exits right after it. After the
-/// other methods it stays for a while, so they return plain values.
+/// before. Every method needs this: the helper exits right after `AddWireGuard`, and it can
+/// be told to stop at any time.
 struct Answered<T> {
     value: T,
     _call: Call,

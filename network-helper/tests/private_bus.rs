@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use network_helper::changes::Place;
 use network_helper::polkit::{Action, Answer, Authority, Polkit, Question};
-use network_helper::service::{Setup, run};
-use tokio::sync::Notify;
+use network_helper::service::{Setup, run, run_until};
+use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use zbus::Connection;
@@ -34,6 +34,7 @@ const PEER_KEY: &str = "7gIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
 const MIDGARD: &str = "io.nodetwo.Midgard.Network1";
 const DENIED: &str = "org.freedesktop.DBus.Error.AccessDenied";
 const LONG: Duration = Duration::from_secs(60);
+const LAST_CALLS: Duration = Duration::from_millis(50);
 
 type Ip<'a> = (&'a str, Vec<&'a str>, &'a str);
 type Peer<'a> = (&'a str, &'a str, &'a str, Vec<&'a str>, u16);
@@ -108,6 +109,37 @@ struct Trial {
 
 impl Trial {
     async fn start(idle: Duration) -> Self {
+        Self::start_with(idle, LAST_CALLS, |setup, world| {
+            tokio::spawn(run(setup, world))
+        })
+        .await
+    }
+
+    /// Starts a helper as the program does: in a runtime of its own, which ends with it. So
+    /// an answer that was not sent by then is never sent. It stops when `stop` is used.
+    async fn start_stoppable(idle: Duration, last_calls: Duration) -> (Self, oneshot::Sender<()>) {
+        let (stop, stopped) = oneshot::channel();
+        let trial = Self::start_with(idle, last_calls, |setup, world| {
+            tokio::task::spawn_blocking(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(run_until(setup, world, async move {
+                    // A test that fails drops the sender, which stops the helper too.
+                    let _ = stopped.await;
+                }))
+            })
+        })
+        .await;
+        (trial, stop)
+    }
+
+    async fn start_with(
+        idle: Duration,
+        last_calls: Duration,
+        helper: impl FnOnce(Setup, Shared) -> JoinHandle<zbus::Result<()>>,
+    ) -> Self {
         let bus = Bus::start();
         let folder = bus.temp.path().canonicalize().unwrap().join("network");
         fs::create_dir(&folder).unwrap();
@@ -129,9 +161,10 @@ impl Trial {
                 patience: Duration::from_secs(1),
             },
             idle,
+            last_calls,
         };
         let caller = connect(&bus).await;
-        let helper = tokio::spawn(run(setup, world.clone()));
+        let helper = helper(setup, world.clone());
         let trial = Self {
             folder,
             world,
@@ -245,9 +278,28 @@ where
     A: serde::Serialize + DynamicType + Sync,
     R: for<'d> DynamicDeserialize<'d>,
 {
-    let proxy = zbus::Proxy::new(connection, MIDGARD, "/io/nodetwo/Midgard/Network1", MIDGARD)
-        .await
-        .unwrap();
+    call_to(connection, MIDGARD, method, arguments, may_prompt).await
+}
+
+async fn call_to<A, R>(
+    connection: &Connection,
+    destination: &str,
+    method: &str,
+    arguments: &A,
+    may_prompt: bool,
+) -> Result<R, Failure>
+where
+    A: serde::Serialize + DynamicType + Sync,
+    R: for<'d> DynamicDeserialize<'d>,
+{
+    let proxy = zbus::Proxy::new(
+        connection,
+        destination,
+        "/io/nodetwo/Midgard/Network1",
+        MIDGARD,
+    )
+    .await
+    .unwrap();
     let flags = if may_prompt {
         MethodFlags::AllowInteractiveAuth.into()
     } else {
@@ -379,6 +431,7 @@ async fn a_vpn_is_saved_and_its_secrets_never_come_back() {
             patience: Duration::from_secs(1),
         },
         idle: LONG,
+        last_calls: LAST_CALLS,
     };
     trial.helper = tokio::spawn(run(setup, trial.world.clone()));
     while !trial.is_on_the_bus().await {
@@ -748,4 +801,96 @@ async fn the_helper_exits_when_it_is_idle() {
     let _: Saved = trial.call("List", &()).await.unwrap();
     assert!(trial.exits().await);
     assert!(!trial.is_on_the_bus().await);
+}
+
+/// Under systemd the service is told to stop when the helper gives up its name, so this is
+/// the usual order: the name goes, a last call is still there, and then the stop.
+#[tokio::test]
+async fn a_call_in_the_last_wait_is_answered_when_the_helper_is_told_to_stop() {
+    let (mut trial, stop) =
+        Trial::start_stoppable(Duration::from_millis(200), Duration::from_secs(2)).await;
+    trial.world.lock().rule = Rule::Wait(Arc::new(Notify::new()));
+    let bus = zbus::fdo::DBusProxy::new(&trial.caller).await.unwrap();
+    let helper = bus
+        .get_name_owner(MIDGARD.try_into().unwrap())
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), async {
+        while trial.is_on_the_bus().await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the helper kept its name");
+
+    // It was sent while the helper had the name, as far as the caller knows.
+    let caller = trial.caller.clone();
+    let last = tokio::spawn(async move {
+        call_to::<_, ()>(&caller, &helper, "SetWired", &wired(), true).await
+    });
+    trial.wait_for_questions(1).await;
+    stop.send(()).unwrap();
+
+    assert!(last.await.unwrap().unwrap_err().is("Busy"));
+    assert!(trial.exits().await);
+    assert!(trial.names().is_empty());
+}
+
+#[tokio::test]
+async fn an_open_prompt_is_answered_when_the_helper_is_told_to_stop() {
+    let (mut trial, stop) = Trial::start_stoppable(LONG, LAST_CALLS).await;
+    trial.world.lock().rule = Rule::Wait(Arc::new(Notify::new()));
+    let caller = trial.caller.clone();
+    let prompted =
+        tokio::spawn(async move { call::<_, ()>(&caller, "SetWired", &wired(), true).await });
+    trial.wait_for_questions(1).await;
+    stop.send(()).unwrap();
+
+    assert!(prompted.await.unwrap().unwrap_err().is("Busy"));
+    assert!(trial.exits().await);
+    assert!(trial.names().is_empty());
+}
+
+#[tokio::test]
+async fn a_change_that_runs_is_finished_and_answered_when_the_helper_is_told_to_stop() {
+    let (mut trial, stop) = Trial::start_stoppable(LONG, LAST_CALLS).await;
+    // networkd is not there yet, so the change runs until the test says so.
+    trial.world.lock().networkd.state_after_reload = "pending".into();
+    let caller = trial.caller.clone();
+    let running =
+        tokio::spawn(async move { call::<_, ()>(&caller, "SetWired", &wired(), false).await });
+    timeout(Duration::from_secs(5), async {
+        while trial.names().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the change did not start");
+    // A second call waits for the lock.
+    let other = connect(&trial.bus).await;
+    let waiting =
+        tokio::spawn(async move { call::<_, ()>(&other, "SetHotspot", &("wlan0",), false).await });
+    trial.wait_for_questions(2).await;
+    stop.send(()).unwrap();
+    // The name goes once the helper has taken note, and only then may the change end.
+    timeout(Duration::from_secs(5), async {
+        while trial.is_on_the_bus().await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the helper kept its name");
+    trial
+        .world
+        .lock()
+        .networkd
+        .devices
+        .get_mut("eth0")
+        .unwrap()
+        .state = "configured".into();
+    assert!(waiting.await.unwrap().unwrap_err().is("Busy"));
+
+    running.await.unwrap().unwrap();
+    assert!(trial.exits().await);
+    assert_eq!(trial.names(), ["50-midgard-wired-eth0.network"]);
 }
