@@ -29,3 +29,18 @@ pub fn failure<'a, M: Clone + 'a>(
         .padding(Padding::ZERO.bottom(theme.sizes.island_gap))
         .into()
 }
+
+/// A message without buttons, so it takes no focus.
+pub fn banner<'a, M: Clone + 'a>(
+    theme: &Theme,
+    status: BannerStatus,
+    words: String,
+) -> Element<'a, M> {
+    let banner = Banner {
+        status,
+        text: words.into(),
+        action: None,
+        on_dismiss: None,
+    };
+    widget::banner(theme, Chrome::Window, banner)
+}
