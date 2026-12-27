@@ -30,8 +30,10 @@ iced = { version = "0.14", default-features = false, features = [
   "web-colors",
   "wgpu",
 ] }
-# `tag` and `version` move together.
-libmidgard = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.5.0", version = "2.5.0", features = ["live"] }
+# The crates of libmidgard are all on one tag. `tag` and `version` move together.
+libmidgard = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0", features = ["live"] }
+midgard-config = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0", features = ["watch", "write"] }
+serde = "1"
 toml = { version = "1.2", default-features = false, features = ["parse", "std"] }
 
 [dev-dependencies]

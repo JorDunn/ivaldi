@@ -9,8 +9,9 @@ changing how the whole desktop looks and behaves.
 
 ## Status
 
-The settings window opens with one page so far, About, which shows the version and the
-current theme. It follows theme and mode changes while it is open.
+The settings window opens with one page so far, About, which shows the version, the current
+theme, and the choice of mode and reduced motion. It follows changes to them, also edits of
+`theme.toml` in a text editor, while it is open.
 
 A search field above the page list finds pages by title and by keyword. Everything works
 from the keyboard:
@@ -22,7 +23,9 @@ from the keyboard:
 | Enter, Space | Open the page, or press the button, that has the focus |
 | Ctrl+F | Go to the search field and select its text |
 
-To add a page, see the top of [`src/pages.rs`](src/pages.rs).
+To add a page, see the top of [`src/pages.rs`](src/pages.rs). A page loads, saves and
+follows the user's settings through [`src/store.rs`](src/store.rs), which keeps the file
+work off the UI thread and the comments in the files.
 
 An app describes its settings in a page file, whose format is in
 [docs/PAGE-FORMAT.md](docs/PAGE-FORMAT.md). The app's repo can test that file:
