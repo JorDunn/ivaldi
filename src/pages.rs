@@ -19,6 +19,7 @@ mod about;
 mod appearance;
 mod broken;
 mod form;
+mod niri;
 
 use std::any::Any;
 use std::io::{self, Write};
@@ -28,15 +29,19 @@ use std::time::Duration;
 
 use iced::futures::channel::oneshot;
 use iced::{Element, Subscription, Task};
+use ivaldi::niri::Places;
 use ivaldi::page_files::{self, Found};
 use ivaldi::store::Store;
 use midgard::{Icon, Theme};
 
 /// Every page, in the order of the list. The first one is open when the window opens.
-pub fn registry(store: &Store) -> Vec<Entry> {
+///
+/// `places` says where the user's niri config can be.
+pub fn registry(store: &Store, places: &Places) -> Vec<Entry> {
     vec![
         entry(about::About::new(store)),
         entry(appearance::Appearance::new(store)),
+        entry(niri::Niri::new(places)),
     ]
 }
 

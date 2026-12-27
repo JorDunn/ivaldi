@@ -9,7 +9,7 @@ changing how the whole desktop looks and behaves.
 
 ## Status
 
-The settings window has two pages of its own so far:
+The settings window has three pages of its own so far:
 
 - **About**, the page that it opens with, shows the version, the current theme, and the
   choice of mode and reduced motion.
@@ -18,10 +18,18 @@ The settings window has two pages of its own so far:
   preview in its own colors. A theme that does not load is listed with the reason.
 
 A choice is saved at once to `theme.toml`, and every Midgard app follows it. Light or dark
-is also set for GTK and Qt apps. Both pages follow changes that you make outside the app,
-also edits of `theme.toml` and new theme files.
+is also set for GTK and Qt apps. The About and Appearance pages follow changes that you make
+outside the app, also edits of `theme.toml` and new theme files.
 
-After them comes a page for each **page file** that an app installs, such as
+The third page, **niri**, shows whether your niri config includes the two files that
+Midgard owns: `midgard-outputs.kdl` for the monitors and `midgard.kdl` for everything else.
+niri follows Midgard's settings only then. Where a line is missing or in the wrong place,
+the page says so, names what is on the wrong side of it and shows the line to add, with a
+button that copies it. The page follows your edits and never writes a niri file. It reads
+the file that `NIRI_CONFIG` names, or `~/.config/niri/config.kdl`, or
+`/etc/niri/config.kdl`. It cannot see a `--config` option that niri was started with.
+
+After these comes a page for each **page file** that an app installs, such as
 `/usr/share/midgard/pages/panel.toml`. The page shows that app's settings from the shared
 `config.toml`, or their defaults, and follows changes from outside. A change is saved at
 once, and only that key changes in the file. An empty field, "Default" in a menu, or

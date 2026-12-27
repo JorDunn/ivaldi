@@ -1011,7 +1011,8 @@ fn browse_asks_for_a_file_with_the_extensions_or_for_a_folder() {
 fn the_window_looks_for_page_files_when_it_starts() {
     let trial = Trial::before(&[(&format!("{USER}/example.toml"), example())], "");
     let theme = Arc::new(Theme::classic(Mode::Dark));
-    let (mut app, task) = App::start(theme, &trial.store, Arc::new(|| ()));
+    let places = Places::in_dir(trial.dir.path());
+    let (mut app, task) = App::start(theme, &trial.store, &places, Arc::new(|| ()));
     let built_in = app.pages.len();
     let mut actions = task::into_stream(task).expect("there is something to do");
     let late = loop {
