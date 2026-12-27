@@ -43,12 +43,7 @@ pub fn run() -> iced::Result {
     let store = Store::new();
     let settings = store.clone();
     let closed = iced::application(
-        move || {
-            let pages = pages::registry(&settings);
-            let (app, opened) = App::new(theme.clone(), pages, Arc::new(end_program));
-            let late = pages::from_files(&settings).map(Message::Late);
-            (app, Task::batch([opened, late]))
-        },
+        move || App::start(theme.clone(), &settings, Arc::new(end_program)),
         App::update,
         App::view,
     )
@@ -135,6 +130,13 @@ enum Message {
 }
 
 impl App {
+    /// The window with the built-in pages. The task adds those of the page files.
+    fn start(theme: Arc<Theme>, settings: &Store, end: End) -> (Self, Task<Message>) {
+        let (app, opened) = Self::new(theme, pages::registry(settings), end);
+        let late = pages::from_files(settings).map(Message::Late);
+        (app, Task::batch([opened, late]))
+    }
+
     fn new(theme: Arc<Theme>, pages: Vec<Entry>, end: End) -> (Self, Task<Message>) {
         let mut app = Self {
             theme,

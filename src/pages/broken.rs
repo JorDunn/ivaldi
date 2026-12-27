@@ -132,4 +132,34 @@ mod tests {
         assert!(lines[0].starts_with("ivaldi: /a") && lines[0].ends_with("b.toml:3: wrong"));
         assert!(lines[1].ends_with("b.toml: wrong"));
     }
+
+    #[test]
+    fn the_page_shortens_long_reasons_and_says_how_many_more_there_are() {
+        let long = "word ".repeat(1000);
+        let problem = |message: &str| Problem {
+            line: Some(7),
+            message: message.to_owned(),
+        };
+        let reasons = |problems| {
+            let path = "/a.toml".into();
+            BrokenFiles::new(&[Broken { path, problems }])
+                .files
+                .remove(0)
+                .1
+        };
+        let mut problems = vec![problem(&long)];
+        problems.resize_with(SHOWN, || problem("wrong"));
+        let text = reasons(problems.clone());
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), SHOWN);
+        assert!(lines[0].starts_with("Line 7: word word") && lines[0].ends_with('…'));
+        assert!(lines[0].chars().count() < 320, "{}", lines[0]);
+
+        problems.push(problem("the sixth"));
+        problems.push(problem("the seventh"));
+        let text = reasons(problems);
+        assert!(!text.contains("the sixth"));
+        let more = "There are 2 more. To see them all, run: ivaldi check-page /a.toml";
+        assert_eq!(text.lines().last(), Some(more));
+    }
 }

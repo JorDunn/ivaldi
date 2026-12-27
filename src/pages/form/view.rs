@@ -12,14 +12,17 @@ use midgard::widget::{self, SettingsRow, text};
 use midgard::{Chrome, Icon, Theme, style};
 use toml::Value;
 
-use super::{DOWN, Field, Form, ListEntry, Message, UP, button_id, control_id, row_id, unset};
-use crate::focus::on_leave;
+use super::{
+    DOWN, Field, Form, ListEntry, Message, UP, button_id, control_id, note_id, row_id, unset,
+};
+use crate::focus::{on_leave, on_vanish};
 use crate::notice;
 
 const CHROME: Chrome = Chrome::Window;
 
 pub fn page<'a>(form: &'a Form, theme: &'a Theme) -> Element<'a, Message> {
     let failure = notice::failure(theme, form.table.error(), Message::Dismiss);
+    let failure = on_vanish(failure, Message::Vanished(None));
     // Nothing to show until the file was read.
     if form.table.value().is_none() {
         return column![failure, Space::new()].into();
@@ -134,13 +137,14 @@ fn control<'a>(
             reset(theme, index, misfit)
         ];
         let line = line.spacing(theme.sizes.pill_gap).align_y(Center);
-        container(line).padding(bottom)
+        container(line).padding(bottom).id(note_id(index))
     });
     // The note is last, so that it moves no other widget to another place.
-    column![widget::settings_row(theme, CHROME, words, line)]
+    let whole = column![widget::settings_row(theme, CHROME, words, line)]
         .push(list)
-        .push(note)
-        .into()
+        .push(note);
+    // A change from outside can take a button away that has the focus.
+    on_vanish(whole, Message::Vanished(Some(index)))
 }
 
 /// The width of a control with a field. In a narrow page the row puts it under the words.

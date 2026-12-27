@@ -1,6 +1,9 @@
 //! Keyboard focus: [`focusable`] gives it to controls that iced gives none, such as
 //! buttons, [`scroll_into_view`] keeps the control that has it on screen, [`focus_in`]
-//! gives it to a control that a page names, and [`on_leave`] tells when a field loses it.
+//! gives it to a control that a page names, [`on_leave`] tells when a field loses it, and
+//! [`on_vanish`] and [`restore`] bring it back when the control that had it went away.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_to};
 use iced::advanced::widget::operation::{Focusable, Outcome, Scrollable};
@@ -47,6 +50,23 @@ pub fn scroll_into_view<M: Send + 'static>(page: &'static str) -> Task<M> {
         place: Place::default(),
         view: None,
         control: None,
+        note: None,
+        noted: None,
+    })
+    .discard()
+}
+
+/// As [`scroll_into_view`], for the container with the id `note`, such as a message under a
+/// control. It scrolls no further than it must, so a control next to it stays in view.
+pub fn reveal<M: Send + 'static>(note: impl Into<Id>) -> Task<M> {
+    operate(Find {
+        page: PAGE.into(),
+        entering: false,
+        place: Place::default(),
+        view: None,
+        control: None,
+        note: Some(note.into()),
+        noted: None,
     })
     .discard()
 }
@@ -54,14 +74,41 @@ pub fn scroll_into_view<M: Send + 'static>(page: &'static str) -> Task<M> {
 /// Gives the focus to the first control in the container with the id `target`, and scrolls
 /// the page to it. For a change that takes the control with the focus away or moves it.
 pub fn focus_in<M: Send + 'static>(target: impl Into<Id>) -> Task<M> {
-    operate(FocusIn {
+    operate(FocusIn::new(target.into()))
+        .discard()
+        .chain(scroll_into_view(PAGE))
+}
+
+/// As [`focus_in`], but only when no control in the window has the focus.
+pub fn restore<M: Send + 'static>(target: impl Into<Id>) -> Task<M> {
+    operate(Restore {
         target: target.into(),
-        entering: false,
-        inside: false,
-        given: false,
+        focused: false,
     })
     .discard()
     .chain(scroll_into_view(PAGE))
+}
+
+struct Restore {
+    target: Id,
+    focused: bool,
+}
+
+impl Operation for Restore {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Focusable) {
+        self.focused |= state.is_focused();
+    }
+
+    fn finish(&self) -> Outcome<()> {
+        if self.focused {
+            return Outcome::None;
+        }
+        Outcome::Chain(Box::new(FocusIn::new(self.target.clone())))
+    }
 }
 
 struct FocusIn {
@@ -70,6 +117,17 @@ struct FocusIn {
     entering: bool,
     inside: bool,
     given: bool,
+}
+
+impl FocusIn {
+    fn new(target: Id) -> Self {
+        Self {
+            target,
+            entering: false,
+            inside: false,
+            given: false,
+        }
+    }
 }
 
 impl Operation for FocusIn {
@@ -103,38 +161,76 @@ pub fn on_leave<'a, M: Clone + 'a>(field: impl Into<Element<'a, M>>, message: M)
     Element::new(Leave {
         field: field.into(),
         message,
+        always: true,
+    })
+}
+
+/// Sends `message` when the control in `controls` that had the focus went away, or other
+/// controls came or went and it lost the focus by that. Answer with [`restore`], which does
+/// nothing when another control has the focus.
+///
+/// It says nothing when the focus only moves on, as with the Tab key.
+pub fn on_vanish<'a, M: Clone + 'a>(
+    controls: impl Into<Element<'a, M>>,
+    message: M,
+) -> Element<'a, M> {
+    Element::new(Leave {
+        field: controls.into(),
+        message,
+        always: false,
     })
 }
 
 struct Leave<'a, M> {
     field: Element<'a, M>,
     message: M,
+    /// Also when the field itself lets the focus go, for a key or a press.
+    always: bool,
 }
 
-/// Whether the field had the focus after the last event.
+/// What was in the field after the last event.
 #[derive(Default)]
-struct HadFocus(bool);
+struct Had(Content);
 
-/// Finds out whether a control has the focus.
-struct HasFocus(bool);
+/// Finds out whether a control has the focus, and which controls there are.
+#[derive(Default)]
+struct Content {
+    focused: bool,
+    /// Of the controls and the containers with an id, in their order. Two equal values are
+    /// the same controls at the same places.
+    shape: DefaultHasher,
+}
 
-impl Operation for HasFocus {
+impl Content {
+    fn same_shape(&self, other: &Self) -> bool {
+        self.shape.finish() == other.shape.finish()
+    }
+}
+
+impl Operation for Content {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         operate(self);
     }
 
+    fn container(&mut self, id: Option<&Id>, _bounds: Rectangle) {
+        if let Some(id) = id {
+            id.hash(&mut self.shape);
+        }
+    }
+
     fn focusable(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Focusable) {
-        self.0 |= state.is_focused();
+        self.focused |= state.is_focused();
+        "control".hash(&mut self.shape);
     }
 }
 
 impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for Leave<'_, M> {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<HadFocus>()
+        tree::Tag::of::<Had>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(HadFocus::default())
+        tree::State::new(Had::default())
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -183,18 +279,26 @@ impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for Leave<'_, M> {
     ) {
         let field = self.field.as_widget_mut();
         let child = &mut tree.children[0];
+        let Had(had) = tree.state.downcast_mut::<Had>();
+        if !self.always && had.focused {
+            // The view may be a new one since the last event.
+            let mut has = Content::default();
+            field.operate(child, layout, renderer, &mut has);
+            if !has.focused && !has.same_shape(had) {
+                shell.publish(self.message.clone());
+            }
+        }
         field.update(
             child, event, layout, cursor, renderer, clipboard, shell, viewport,
         );
         // An operation, such as that of the Tab key, cannot send a message. The window is
         // drawn again after it, and that is an event too.
-        let mut has = HasFocus(false);
+        let mut has = Content::default();
         field.operate(child, layout, renderer, &mut has);
-        let had = tree.state.downcast_mut::<HadFocus>();
-        if had.0 && !has.0 {
+        if self.always && had.focused && !has.focused {
             shell.publish(self.message.clone());
         }
-        had.0 = has.0;
+        *had = has;
     }
 
     fn mouse_interaction(
@@ -230,6 +334,24 @@ impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for Leave<'_, M> {
             viewport,
         );
     }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+        let field = self.field.as_widget_mut();
+        field.overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
 }
 
 /// Finds the focused control in the page, then scrolls to it.
@@ -243,6 +365,9 @@ struct Find {
     view: Option<(Rectangle, Vector)>,
     /// The focused control, where the layout has it: not moved by the page's scrolling.
     control: Option<Rectangle>,
+    /// A container to bring into view instead, and where that is.
+    note: Option<Id>,
+    noted: Option<Rectangle>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -259,6 +384,12 @@ impl Operation for Find {
         self.place.in_page |= std::mem::take(&mut self.entering);
         operate(self);
         self.place = outer;
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if self.place.in_page && id.is_some() && id == self.note.as_ref() {
+            self.noted = Some(bounds);
+        }
     }
 
     fn scrollable(
@@ -285,7 +416,14 @@ impl Operation for Find {
     }
 
     fn finish(&self) -> Outcome<()> {
-        let (Some((view, scrolled)), Some(control)) = (self.view, self.control) else {
+        let Some((view, scrolled)) = self.view else {
+            return Outcome::None;
+        };
+        let target = match self.note {
+            Some(_) => self.noted,
+            None => self.control,
+        };
+        let Some(control) = target else {
             return Outcome::None;
         };
         let top = control.y - view.y;

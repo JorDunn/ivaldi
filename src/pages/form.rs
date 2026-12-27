@@ -13,7 +13,7 @@ use toml::Value;
 
 use super::{Page, clip};
 use crate::file_picker::{self, Want};
-use crate::focus::focus_in;
+use crate::focus::{focus_in, restore, reveal};
 
 /// The most letters of a title that are used. The page list measures a title in full each
 /// time that it is drawn.
@@ -25,8 +25,8 @@ pub struct Form {
     table: Followed<Table<toml::Table>>,
     /// One for each control of the model, over all sections.
     fields: Vec<Field>,
-    /// The control that was saved last. A failed save is its failure.
-    saved: usize,
+    /// The control whose save failed last.
+    failed: usize,
 }
 
 /// A control, and what it shows.
@@ -43,6 +43,8 @@ struct Field {
     draft: Option<String>,
     /// Why the draft was not saved, or why there is no file picker.
     trouble: Option<String>,
+    /// The last save of this control failed, and the page still shows the message.
+    unsaved: bool,
 }
 
 /// One line of the menu of a `choice`.
@@ -70,6 +72,11 @@ struct ListEntry {
 #[derive(Clone, Debug)]
 pub enum Message {
     Settings(Event<toml::Table>),
+    /// The answer to a save of this control.
+    Saved(usize, Event<toml::Table>),
+    /// The control lost the focus because a part of it went away. `None` is for the message
+    /// at the top.
+    Vanished(Option<usize>),
     /// Save this value, or make the key unset.
     Set(usize, Option<Value>),
     /// As `Set` without a value, by a button that then goes away.
@@ -101,7 +108,7 @@ impl Form {
             fields: controls.cloned().map(Field::new).collect(),
             table: store.table(&model.table),
             model,
-            saved: 0,
+            failed: 0,
         }
     }
 
@@ -128,7 +135,7 @@ impl Form {
         let Some(mut table) = self.table.value().filter(|_| !same).cloned() else {
             return Task::none();
         };
-        self.saved = index;
+        field.unsaved = false;
         let key = field.control.key.clone();
         page::set(&mut table, &key, value.clone());
         let save = self.table.save(table, move |edit| match value {
@@ -136,7 +143,27 @@ impl Form {
             None => edit.remove(&key),
         });
         self.refresh();
-        save.map(Message::Settings)
+        self.forget_failures();
+        save.map(move |event| Message::Saved(index, event))
+    }
+
+    /// Takes the notes about failed saves away when the message at the top is gone.
+    fn forget_failures(&mut self) {
+        if !matches!(self.table.error(), Some(Error::Save(_))) {
+            for field in &mut self.fields {
+                field.unsaved = false;
+            }
+        }
+    }
+
+    /// The widget id of the container with the first control of `index`, which is there
+    /// whatever the settings are.
+    fn first_stop(&self, index: usize) -> String {
+        match self.fields[index].control.kind {
+            // It has an entry or a choice to add, because `choices` is not empty.
+            Kind::List { .. } => row_id(index, 0),
+            _ => control_id(index),
+        }
     }
 
     /// Saves what the user typed. Text that the control does not take stays in the field,
@@ -156,31 +183,24 @@ impl Form {
             Err(reason) => {
                 field.draft = Some(draft);
                 field.trouble = Some(format!("Not saved: {reason}"));
-                Task::none()
+                reveal(note_id(index))
             }
         }
     }
 
-    /// Saves the list that `change` makes of the one that is shown, then gives the focus to
-    /// the first button in the container `next`.
-    fn change_list(
-        &mut self,
-        index: usize,
-        next: String,
-        change: impl FnOnce(&mut Vec<Value>),
-    ) -> Task<Message> {
+    /// Saves the list that `change` makes of the one that is shown.
+    fn change_list(&mut self, index: usize, change: impl FnOnce(&mut Vec<Value>)) -> Task<Message> {
         let entries = self.fields[index].entries.iter();
         let mut list = entries.map(|entry| entry.value.clone()).collect();
         change(&mut list);
-        let save = self.save(index, Some(Value::Array(list)));
-        Task::batch([save, focus_in(next)])
+        self.save(index, Some(Value::Array(list)))
     }
 }
 
 impl Form {
     /// What is wrong at the control `index`, for the line under it.
     fn note(&self, index: usize) -> Option<String> {
-        if index == self.saved && matches!(self.table.error(), Some(Error::Save(_))) {
+        if self.fields[index].unsaved {
             // The top of a long page is out of view.
             return Some("Not saved. The top of the page says why.".to_owned());
         }
@@ -225,11 +245,28 @@ impl Page for Form {
                 self.table.update(event);
                 self.refresh();
             }
-            Message::Dismiss => self.table.dismiss(),
+            Message::Saved(index, event) => {
+                let failed = event.is_failed_save();
+                self.table.update(event);
+                self.refresh();
+                if failed {
+                    self.fields[index].unsaved = true;
+                    self.failed = index;
+                    return reveal(note_id(index));
+                }
+            }
+            Message::Dismiss => {
+                self.table.dismiss();
+                self.forget_failures();
+            }
+            Message::Vanished(index) => {
+                return restore(self.first_stop(index.unwrap_or(self.failed)));
+            }
             Message::Set(index, value) => return self.save(index, value),
             Message::Reset(index) => {
                 let save = self.save(index, None);
-                return Task::batch([save, focus_in(control_id(index))]);
+                // At once, so that the next key finds a control.
+                return Task::batch([save, focus_in(self.first_stop(index))]);
             }
             Message::Typed(index, text) => {
                 let field = &mut self.fields[index];
@@ -251,15 +288,20 @@ impl Page for Form {
                 };
                 let count = self.fields[index].entries.len();
                 if let Some(to) = to.filter(|&to| to < count && from < count) {
+                    let save = self.change_list(index, |list| list.swap(from, to));
                     let next = button_id(index, to, if up { UP } else { DOWN });
-                    return self.change_list(index, next, |list| list.swap(from, to));
+                    return Task::batch([save, focus_in(next)]);
                 }
             }
             Message::Remove(index, at) => {
                 if at < self.fields[index].entries.len() {
-                    // What was after it is now in its place.
-                    let next = row_id(index, at);
-                    return self.change_list(index, next, |list| drop(list.remove(at)));
+                    let save = self.change_list(index, |list| drop(list.remove(at)));
+                    // What was after it is now in its place. After the last row, that is the
+                    // one before it.
+                    let field = &self.fields[index];
+                    let rows = field.entries.len() + field.others.len();
+                    let next = row_id(index, at.min(rows.saturating_sub(1)));
+                    return Task::batch([save, focus_in(next)]);
                 }
             }
             Message::Add(index, choice) => {
@@ -269,7 +311,8 @@ impl Page for Form {
                 {
                     let value = Value::String(choice.value.clone());
                     let next = row_id(index, field.entries.len());
-                    return self.change_list(index, next, |list| list.push(value));
+                    let save = self.change_list(index, |list| list.push(value));
+                    return Task::batch([save, focus_in(next)]);
                 }
             }
             Message::Browse(index) => {
@@ -288,6 +331,7 @@ impl Page for Form {
             }
             Message::Picked(index, Err(trouble)) => {
                 self.fields[index].trouble = Some(trouble);
+                return reveal(note_id(index));
             }
         }
         Task::none()
@@ -327,6 +371,7 @@ impl Field {
             others: Vec::new(),
             draft: None,
             trouble: None,
+            unsaved: false,
         }
     }
 
@@ -414,6 +459,11 @@ fn control_id(index: usize) -> String {
 /// The widget id of an entry of a list.
 fn row_id(index: usize, row: usize) -> String {
     format!("control-{index}-row-{row}")
+}
+
+/// The widget id of the line that says what is wrong at a control.
+fn note_id(index: usize) -> String {
+    format!("control-{index}-note")
 }
 
 fn button_id(index: usize, row: usize, button: usize) -> String {

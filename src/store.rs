@@ -362,6 +362,14 @@ impl StdError for Error {
 #[derive(Debug, Clone)]
 pub struct Event<T>(News<T>);
 
+impl<T> Event<T> {
+    /// Whether this is the answer to a save that failed. For a page with many controls,
+    /// which shows the failure at the control that it belongs to.
+    pub fn is_failed_save(&self) -> bool {
+        matches!(self.0, News::Saved(Err(_), _))
+    }
+}
+
 #[derive(Debug, Clone)]
 enum News<T> {
     Read(Reading<T>),

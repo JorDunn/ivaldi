@@ -28,7 +28,7 @@ pub enum Want {
 pub async fn pick(title: String, want: Want) -> Result<Option<String>, String> {
     // No test may open a window on the desktop of the user who runs it.
     if cfg!(test) {
-        return Err("The tests have no file picker".to_owned());
+        return Err(format!("The tests have no file picker for {want:?}"));
     }
     let picked = match Connection::session().await {
         Ok(bus) => ask(&bus, &title, &want).await,

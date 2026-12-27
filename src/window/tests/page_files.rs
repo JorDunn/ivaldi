@@ -196,9 +196,104 @@ impl Trial {
         }
     }
 
+    /// Changes the file as another program does, and waits until the page has it.
+    fn outside(&mut self, config: &str, done: impl Fn(&Self) -> bool) {
+        // As in the window, which is drawn after the focus has moved.
+        self.redraw();
+        fs::write(self.dir.path().join("config.toml"), config).unwrap();
+        self.until("the change from outside", done);
+        self.redraw();
+    }
+
+    /// Where the container with this id is on the screen, and whether the control with the
+    /// focus is in it.
+    fn part(&mut self, id: &str) -> Option<(Rectangle, bool)> {
+        let mut part = Part {
+            id: id.to_owned().into(),
+            entering: false,
+            inside: false,
+            bounds: None,
+            focused: false,
+        };
+        self.window
+            .with_ui(|ui, renderer| ui.operate(renderer, &mut part));
+        let up = Vector::new(0.0, -self.window.shown().offset);
+        part.bounds.map(|bounds| (bounds + up, part.focused))
+    }
+
+    #[track_caller]
+    fn assert_focus_in(&mut self, id: &str) {
+        self.redraw();
+        let part = self.part(id);
+        assert!(
+            matches!(part, Some((_, true))),
+            "no focus in {id}: {part:?}"
+        );
+        // The ring is in view too.
+        let Shown { view, control, .. } = self.window.shown();
+        let control = control.expect("the control is on the page");
+        assert!(control.y >= view.y && control.y + control.height <= view.y + view.height);
+    }
+
+    #[track_caller]
+    fn assert_in_view(&mut self, id: &str) {
+        self.redraw();
+        let (place, _) = self.part(id).expect("it is on the page");
+        let view = self.window.shown().view;
+        // iced scrolls to a whole pixel, also at the end of the page.
+        let end = view.y + view.height + 1.0;
+        assert!(
+            place.y >= view.y && place.y + place.height < end,
+            "{place:?} is not in {view:?}"
+        );
+    }
+
+    /// While `change` runs, no setting can be saved: nothing can be written beside the file.
+    fn without_access(&mut self, change: impl FnOnce(&mut Self)) {
+        let dir = self.dir.path().to_owned();
+        let access = |mode| fs::set_permissions(&dir, Permissions::from_mode(mode)).unwrap();
+        access(0o500);
+        change(self);
+        assert!(self.store.finish(LIMIT));
+        access(0o700);
+    }
+
     fn whole_page(&mut self) -> Vec<u8> {
         self.window.pixels()
     }
+}
+
+/// Finds a container, and whether the focus is in it.
+struct Part {
+    id: Id,
+    entering: bool,
+    inside: bool,
+    bounds: Option<Rectangle>,
+    focused: bool,
+}
+
+impl Operation for Part {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        let outer = self.inside;
+        self.inside |= std::mem::take(&mut self.entering);
+        operate(self);
+        self.inside = outer;
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        self.entering = id == Some(&self.id);
+        if self.entering {
+            self.bounds = Some(bounds);
+        }
+    }
+
+    fn focusable(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Focusable) {
+        self.focused |= self.inside && state.is_focused();
+    }
+}
+
+fn note(control: usize) -> String {
+    format!("control-{control}-note")
 }
 
 fn field(control: usize) -> String {
@@ -698,6 +793,231 @@ fn the_focus_follows_an_entry_that_moves() {
     // It is first now, so one more press does nothing.
     trial.window.key(Named::Enter);
     assert_eq!(trial.config(), first);
+}
+
+#[test]
+fn reset_on_a_list_gives_the_focus_to_its_first_row() {
+    let mut trial = Trial::example("[example]\nmodules = [\"volume\"]\n");
+    trial.focus(row(MODULES, 0));
+    trial.window.shift_tab();
+    trial.window.key(Named::Enter);
+    // At once: the next key can come before the window is drawn again.
+    assert!(trial.part(&row(MODULES, 0)).unwrap().1);
+    assert_eq!(trial.config(), "[example]\n");
+    trial.assert_focus_in(&row(MODULES, 0));
+
+    // The button beside a value that does not fit is after the rows.
+    let mut trial = Trial::example("[example]\nmodules = \"volume\"\n");
+    trial.focus(note(MODULES));
+    trial.assert_focus_in(&note(MODULES));
+    trial.window.key(Named::Enter);
+    assert_eq!(trial.config(), "[example]\n");
+    trial.assert_focus_in(&row(MODULES, 0));
+}
+
+#[test]
+fn reset_beside_a_wrong_value_gives_the_focus_to_the_control() {
+    let config = "[example]\nedge = \"left\"\nheight = \"tall\"\nsounds = 1\nsave-dir = \"x\"\n";
+    let mut trial = Trial::example(config);
+    for control in [EDGE, HEIGHT, SOUNDS, FOLDER] {
+        trial.press(note(control), Named::Enter);
+        assert!(trial.part(&field(control)).unwrap().1);
+        trial.assert_focus_in(&field(control));
+    }
+    assert_eq!(trial.config(), "[example]\n");
+}
+
+#[test]
+fn an_entry_that_is_removed_gives_the_focus_to_the_row_in_its_place() {
+    let config = "[example]\nmodules = [\"clock\", \"volume\", \"tray\", \"cpu\"]\n";
+    let mut trial = Trial::example(config);
+    let remove = |trial: &mut Trial, at| {
+        trial.focus(row(MODULES, at));
+        trial.tab();
+        trial.tab();
+        trial.window.key(Named::Enter);
+    };
+    // It is no choice, so nothing takes the place of the last row.
+    remove(&mut trial, 3);
+    trial.assert_focus_in(&row(MODULES, 2));
+    // From here on, the choice can be added again.
+    for at in [2, 1, 0] {
+        remove(&mut trial, at);
+        trial.assert_focus_in(&row(MODULES, at));
+    }
+    assert_eq!(trial.config(), "[example]\nmodules = []\n");
+    trial.press(row(MODULES, 2), Named::Enter);
+    trial.assert_focus_in(&row(MODULES, 0));
+}
+
+#[test]
+fn a_button_that_can_do_no_more_keeps_the_focus() {
+    let mut trial = Trial::control("type = \"integer\"\ndefault = 1\nmin = 0\nmax = 2", "");
+    // The field, then the button for less, then the one for more.
+    for (tabs, end) in [(2, "2"), (1, "0")] {
+        trial.focus(field(0));
+        for _ in 0..tabs {
+            trial.tab();
+        }
+        let before = trial.window.shown().control;
+        for _ in 0..3 {
+            trial.window.key(Named::Enter);
+            trial.assert_focus_in(&field(0));
+            assert_eq!(trial.window.shown().control, before);
+        }
+        assert!(trial.shows(end));
+    }
+
+    let mut trial = Trial::example("");
+    trial.press(button(MODULES, 1, 0), Named::Enter);
+    trial.window.key(Named::Enter);
+    trial.assert_focus_in(&button(MODULES, 0, 0));
+    trial.press(button(MODULES, 0, 1), Named::Enter);
+    trial.window.key(Named::Enter);
+    trial.assert_focus_in(&button(MODULES, 1, 1));
+}
+
+#[test]
+fn a_change_from_outside_that_takes_the_focused_button_away_keeps_the_focus() {
+    // The button that resets a toggle.
+    let mut trial = Trial::example("[example]\nsounds = false\n");
+    trial.focus(field(SOUNDS));
+    trial.window.shift_tab();
+    trial.outside("[example]\n", |trial| !trial.shows("Reset"));
+    trial.assert_focus_in(&field(SOUNDS));
+
+    // The button beside a value that does not fit.
+    let mut trial = Trial::example("[example]\nheight = \"tall\"\n");
+    trial.focus(note(HEIGHT));
+    trial.outside("[example]\nheight = 3.0\n", |trial| !trial.shows("Reset"));
+    trial.assert_focus_in(&field(HEIGHT));
+
+    // The last of more rows than there are choices.
+    let config = "[example]\nmodules = [\"clock\", \"cpu\", \"disk\", \"net\"]\n";
+    let mut trial = Trial::example(config);
+    trial.focus(row(MODULES, 3));
+    trial.outside("[example]\nmodules = []\n", |trial| !trial.shows("net"));
+    trial.assert_focus_in(&row(MODULES, 0));
+}
+
+#[test]
+fn a_change_from_outside_takes_no_focus_from_another_control_and_gives_none() {
+    let mut trial = Trial::example("[example]\nsounds = false\n");
+    trial.outside("[example]\n", |trial| !trial.shows("Reset"));
+    assert!(trial.window.shown().control.is_none());
+
+    trial.outside("[example]\nsounds = false\n", |trial| trial.shows("Reset"));
+    trial.focus(field(SOUNDS));
+    trial.window.shift_tab();
+    trial.redraw();
+    trial.window.send(Message::FocusSearch);
+    trial.outside("[example]\n", |trial| !trial.shows("Reset"));
+    trial.window.write("exam");
+    assert_eq!(trial.window.app.search, "exam");
+}
+
+#[test]
+fn a_message_that_is_closed_gives_the_focus_to_the_control_that_failed() {
+    let mut trial = Trial::example("");
+    trial.without_access(|trial| trial.press(field(EDGE), Named::ArrowDown));
+    let short = "Not saved. The top of the page says why.";
+    assert!(trial.shows(short));
+    // The button that closes the message is before the first control.
+    trial.window.shift_tab();
+    trial.redraw();
+    assert_eq!(
+        trial.part(&field(EDGE)).map(|(_, focus)| focus),
+        Some(false)
+    );
+    trial.window.key(Named::Enter);
+    assert!(!trial.shows(short));
+    let mut ui = trial.ui();
+    let message = ui.find(|target: Candidate<'_>| match target {
+        Candidate::Text { content, .. } => content.contains("cannot save").then_some(()),
+        _ => None,
+    });
+    assert!(message.is_err());
+    drop(ui);
+    trial.assert_focus_in(&field(EDGE));
+}
+
+#[test]
+fn a_message_that_another_program_ends_gives_the_focus_to_a_control() {
+    let mut trial = Trial::example("[example\n");
+    let shows = |trial: &Trial| {
+        let mut ui = trial.ui();
+        ui.find(|target: Candidate<'_>| match target {
+            Candidate::Text { content, .. } => content.contains("cannot be read").then_some(()),
+            _ => None,
+        })
+        .is_ok()
+    };
+    assert!(shows(&trial));
+    trial.focus(field(EDGE));
+    trial.window.shift_tab();
+    trial.outside("[example]\n", |trial| !shows(trial));
+    trial.assert_focus_in(&field(EDGE));
+}
+
+#[test]
+fn what_is_wrong_at_a_control_comes_into_view() {
+    // The last control, so the note is below the part of the page that is on the screen.
+    let mut trial = Trial::example("");
+    trial.focus(field(FOLDER));
+    trial.tab();
+    trial.window.key(Named::Enter);
+    trial.assert_in_view(&note(FOLDER));
+    trial.assert_focus_in(&field(FOLDER));
+
+    let mut trial = Trial::example("");
+    trial.write(FOLDER, "pictures");
+    trial.window.key(Named::Enter);
+    trial.assert_in_view(&note(FOLDER));
+    trial.assert_focus_in(&field(FOLDER));
+
+    let mut trial = Trial::example("");
+    trial.without_access(|trial| {
+        trial.write(FOLDER, "/pictures");
+        trial.window.key(Named::Enter);
+    });
+    trial.assert_in_view(&note(FOLDER));
+    trial.assert_focus_in(&field(FOLDER));
+}
+
+#[test]
+fn browse_asks_for_a_file_with_the_extensions_or_for_a_folder() {
+    let mut trial = Trial::example("");
+    for (control, want) in [
+        (WALLPAPER, "File([\"png\", \"jpg\", \"jpeg\", \"webp\"])"),
+        (FOLDER, "Folder"),
+    ] {
+        trial.focus(field(control));
+        trial.tab();
+        trial.window.key(Named::Enter);
+        // The picker of the tests answers with what it was asked for.
+        assert!(
+            trial.shows(&format!("The tests have no file picker for {want}")),
+            "{want}"
+        );
+    }
+}
+
+#[test]
+fn the_window_looks_for_page_files_when_it_starts() {
+    let trial = Trial::before(&[(&format!("{USER}/example.toml"), example())], "");
+    let theme = Arc::new(Theme::classic(Mode::Dark));
+    let (mut app, task) = App::start(theme, &trial.store, Arc::new(|| ()));
+    let built_in = app.pages.len();
+    let mut actions = task::into_stream(task).expect("there is something to do");
+    let late = loop {
+        let action = block_on(actions.next()).expect("the page files are read");
+        if let Action::Output(message @ Message::Late(_)) = action {
+            break message;
+        }
+    };
+    let _ = app.update(late);
+    assert_eq!(app.pages.len(), built_in + 1);
+    assert_eq!(app.pages[built_in].title(), "Example");
 }
 
 #[test]
