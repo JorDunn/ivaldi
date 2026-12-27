@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=io.nodetwo.Midgard.Network1
+Exec=/bin/false
+User=root
+SystemdService=midgard-network.service

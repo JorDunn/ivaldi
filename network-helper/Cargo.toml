@@ -1,0 +1,42 @@
+[package]
+name = "ivaldi-network-helper"
+# Not released on its own: it ships inside the `ivaldi` package, and release-plz.toml
+# leaves it out.
+version = "0.0.0"
+edition = "2024"
+description = "The system service that saves Midgard's network settings"
+repository = "https://github.com/JorDunn/ivaldi"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "network_helper"
+
+[dependencies]
+# WireGuard keys are Base64 text.
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+# `StreamExt` and `FutureExt`, to watch for a caller that leaves the bus.
+futures-util = { version = "0.3", default-features = false }
+# System calls that `std` does not offer: `openat2`, `O_TMPFILE`, `linkat`, `renameat2`
+# and a netlink socket. With it, the helper needs no `unsafe` code of its own.
+rustix = { version = "1.1", features = ["fs", "net", "process", "rand"] }
+# The structures in D-Bus arguments.
+serde = { version = "1", features = ["derive"] }
+# networkd describes an interface as JSON.
+serde_json = "1"
+# The digest in the mark of each file.
+sha2 = { version = "0.10", default-features = false }
+tokio = { version = "1", features = ["macros", "rt", "signal", "sync", "time"] }
+# D-Bus, on tokio as in libmidgard.
+zbus = { version = "5.19", default-features = false, features = ["tokio"] }
+# Clears keys from memory.
+zeroize = "1.8"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+
+[[example]]
+name = "dev-helper"
+# So that `cargo test` runs the tests of its arguments.
+test = true

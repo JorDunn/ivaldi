@@ -1,15 +1,16 @@
 # The network helper
 
 Design and threat model of the small system service that saves network settings
-for `ivaldi`. The service runs as root, so this design is approved before it is
-built. **Nothing here is built yet.**
+for `ivaldi`. The service runs as root, so the maintainer approved this design
+before it was built (#18). The code is in `network-helper/`, and the files that
+install it are in `contrib/network-helper/`.
 
 The user's pages (Wi-Fi, wired and IP, WireGuard, hotspot) run without extra
 rights. They read state from systemd-networkd and iwd themselves. They call the
 helper only to list, save or remove Midgard's own files in
 `/etc/systemd/network`.
 
-## Choices to approve
+## Approved choices
 
 | # | Choice | Main alternative |
 |---|---|---|
@@ -17,9 +18,9 @@ helper only to list, save or remove Midgard's own files in
 | 2 | One polkit action for each area. An active local user needs an administrator's password, kept for about five minutes. Inactive and remote sessions are refused, with [one exception](#who-may-call-what): a user who also has an active desktop session. | `auth_admin` (ask every time), or `auth_admin` for remote users in place of a refusal. |
 | 3 | WireGuard keys are inside the `.netdev` file, mode `0640`, group `systemd-network`. | Separate key files, or encrypted credentials; see [Keys](#wireguard-keys). |
 | 4 | WireGuard VPNs can be added and removed, not edited or switched off. To change one, remove it and add it again. | An edit method, which must handle "keep the old key". |
-| 5 | The helper refuses to touch an interface that another file in `/etc` or `/run` already configures, or a Midgard file that someone edited by hand. Exception: while a Wi-Fi device is an access point, the hotspot's file wins over a user's general Wi-Fi file, which stays as it is. | Overwrite after a warning. For the hotspot: refuse, which blocks it for anyone with a Wi-Fi file of their own. |
+| 5 | The helper refuses to touch an interface that another file in `/etc` or `/run` already configures, or a Midgard file that someone edited by hand. Exception: while a Wi-Fi device is an access point, the hotspot's file wins over a user's general Wi-Fi file, **and over an administrator's own access point file**. Both stay as they are, and apply again when the hotspot stops. | Overwrite after a warning. For the hotspot: refuse, which blocks it for anyone with a Wi-Fi file of their own. |
 | 6 | The service runs as root, with one capability (`CAP_NET_ADMIN`). | A system user of its own; see [What is left](#what-risk-is-left), item 1. |
-| 7 | After a hotspot has run, IPv4 forwarding stays on until the computer restarts. **This conflicts with #38**, which asks that stopping the hotspot removes what starting it added. | Three other ways; see [the options](#ipv4-forwarding-after-a-hotspot). |
+| 7 | After a hotspot has run, IPv4 forwarding stays on until the computer restarts, and the page says so. #38 has an exception for this. | Three other ways; see [the options](#ipv4-forwarding-after-a-hotspot). |
 
 ## Sources
 
@@ -29,7 +30,9 @@ helper only to list, save or remove Midgard's own files in
     and iwd `3.12`.
 -   **Tried**: seen on 2026-12-26 in a throwaway virtual machine with those same
     packages, Linux 7.3.9, and simulated wired and Wi-Fi devices. The host's
-    network, `/etc` and polkit rules were not touched.
+    network, `/etc` and polkit rules were not touched. On 2026-12-27 the finished
+    helper ran in another one (Linux 7.3.8), with the service unit, bus files and
+    polkit policy of this repo.
 
 What was not checked is listed [at the end](#not-checked).
 
@@ -38,8 +41,9 @@ What was not checked is listed [at the end](#not-checked).
 System bus. The bus name and interface are `io.nodetwo.Midgard.Network1`, and
 the object is `/io/nodetwo/Midgard/Network1`, as libmidgard's `docs/NAMING.md`
 asks. The bus starts the helper when it is called (through
-`midgard-network.service`), and the helper exits after 60 idle seconds. It does
-not run at boot.
+`midgard-network.service`), and the helper exits after 60 idle seconds. After an
+`AddWireGuard` call that polkit allowed, it exits at once; see
+[Keys](#wireguard-keys). It does not run at boot.
 
 | Method | Arguments in | Returns | Polkit action |
 |---|---|---|---|
@@ -65,7 +69,9 @@ The structures:
 
 The state is `ok`, `edited` (changed by hand) or, for a VPN, `incomplete` (a
 [crash](#taking-up-and-undoing-a-change) left only part of it). An entry that is
-not `ok` comes back with its name and empty values.
+not `ok` comes back with its name and empty values. The hotspot has no state: a
+hotspot file that was changed by hand shows as no hotspot, and `SetHotspot` answers
+`EditedByHand`.
 
 ### Errors
 
@@ -79,8 +85,8 @@ error text names the argument that is wrong. It never repeats a value.
 | `InvalidValue` | an argument breaks a rule in [Checking values](#checking-values) | all but `List` |
 | `NoSuchInterface`, `WrongInterfaceType` | the interface is missing, or is not wired (or not Wi-Fi, for the hotspot) | `SetWired`, `SetHotspot` |
 | `ManagedElsewhere` | another file configures this interface. For the hotspot, also: the interface is not in access point mode | `SetWired`, `AddWireGuard`, `SetHotspot` |
-| `UnsafeFolder` | `/etc/systemd/network` is missing, is a link, or can be written by others than root; nothing was changed | all |
-| `NotOurs` | a file with the right name lacks Midgard's mark, or is not a plain file | all but `List` |
+| `UnsafeFolder` | `/etc/systemd/network` is missing, is a link or behind one, is not root's, or can be written by others than root; nothing was changed | all |
+| `NotOurs` | a file with the right name lacks Midgard's mark, is not a plain file, or cannot be read | all but `List` |
 | `EditedByHand` | a Midgard file was changed after the helper wrote it | all but `List` |
 | `AlreadyExists`, `NotFound` | the VPN or its interface exists already; there is nothing to remove | `AddWireGuard`; `Remove…` and `SetHotspot("")` |
 | `Conflict` | a second VPN that takes all traffic | `AddWireGuard` |
@@ -89,7 +95,7 @@ error text names the argument that is wrong. It never repeats a value.
 | `WriteFailed` | the file could not be written; nothing changed | all but `List` |
 | `ApplyFailed` | networkd did not take the change; it was undone | all but `List` and `RemoveWireGuard` |
 | `UndoFailed` | as above, and the undo failed too; the text names the files | all but `List` and `RemoveWireGuard` |
-| `NotFinished` | the VPN is only partly removed; call again | `RemoveWireGuard` |
+| `NotFinished` | the VPN is only partly removed; call again. It stays so if an interface with the VPN's name is not Midgard's, because the helper does not delete that. | `RemoveWireGuard` |
 
 ## Who may call what
 
@@ -120,6 +126,11 @@ with `io.nodetwo.Midgard.Network1.`.
     computer, can use `systemd-run --user` to count as active and local. `read`
     then passed with no password, and `set-wired` asked for one. Without a
     desktop session, or from the SSH session itself, both were refused (tried).
+-   **"Active" is about the user, not the one session.** For polkit 128, a session
+    counts as active while *any* session of its user is active, and an SSH session
+    always is (source, the same file). So a user who switched away from the desktop
+    is refused, but not while the same user is also logged in over SSH (both
+    tried).
 -   Root always passes: polkit does not ask for user 0 (source).
 
 For every call the helper, in this order:
@@ -139,6 +150,11 @@ interface or VPN name to polkit as a detail. It never passes a key.
 Calls that may wait at the same time: one for each connection, four for each user,
 and 16 in all. The bus tells the helper which user a connection belongs to. One
 user's programs can thus fill their own four places, but not everyone's.
+
+**For page authors:** `List` counts too. While a call of a page waits for a
+password, a second call on the same bus connection gets `Busy` at once, also a
+`List`. So call `List` before the change or after its answer, or use a second
+connection. Do not show this `Busy` as an error of the first call.
 
 The D-Bus policy file lets only root own the name. It lets any local user send
 to the interface, because polkit makes the decision.
@@ -170,6 +186,8 @@ All are in `/etc/systemd/network`. The helper writes nowhere else.
     even with the hotspot's file still there (tried). A file that sorts before
     `05` still wins, and gives `ManagedElsewhere`. An administrator's own file
     for access point mode is set aside while the hotspot's file exists.
+-   The helper finds the number of the group `systemd-network` in `/etc/group`.
+    Without that group, `AddWireGuard` answers `WriteFailed` and writes nothing.
 
 The first line of each file is Midgard's mark:
 
@@ -184,10 +202,10 @@ can write any mark. The defences are:
 
 1.  **No path comes from a caller.** The folder is fixed. The file name is built
     from a checked name that cannot hold `/`, and `.` and `..` are refused.
-2.  **The folder is opened once, safely**: with `openat2` and
+2.  **The folder is opened once for each call, safely**: with `openat2` and
     `RESOLVE_NO_SYMLINKS`. It must be a real folder, owned by root, and not
-    writable by group or others. If not, every call answers `UnsafeFolder`. All
-    later steps are relative to that open folder.
+    writable by group or others. If not, the call answers `UnsafeFolder`. All
+    later steps of the call are relative to that open folder.
 3.  **An existing target is checked before it is changed or removed.** It is
     opened with `O_NOFOLLOW` and `O_NONBLOCK`. It must be a plain file, owned by
     root, with one hard link, at most 64 KiB, and with a mark whose digest
@@ -219,12 +237,13 @@ A line break, a `[section]` or a trailing backslash is what man
 | Interface | 1 to 15 of `A-Z a-z 0-9 . _ -`; starts with a letter or digit; not all digits; not `all` or `default`. It must exist, and be the interface's own name: equal to `Name` in networkd's description, not one of its alternative names. networkd's `Name=` matches those too (man; tried), so one card could otherwise get two files. For wired, networkd's type is `ether` with no kind, so bridges and virtual devices are refused. For the hotspot, the type is `wlan`. |
 | VPN name | 1 to 11 of `a-z 0-9 -`; starts with a letter or digit. The interface is `mwg-<name>`, at most 15 characters. |
 | Mode | exactly `auto`, `manual` or `off`; not `off` for both families |
-| Address | an IP address and prefix length of the right family; not multicast, loopback or unspecified (networkd reads `0.0.0.0/24` as "pick one"); prefix not 0; at most 8 for each family |
-| Gateway | an IP address inside the subnet of one of the addresses, or an IPv6 link-local address |
-| DNS server | an IP address only: no port, interface or server name; not multicast or unspecified; at most 8 |
+| Address | an IP address and prefix length of the right family; not multicast, broadcast, loopback or unspecified (networkd reads `0.0.0.0/24` as "pick one"); prefix not 0; at most 8 for each family. A VPN needs at least one. |
+| Any IP address | not an IPv4 address inside an IPv6 one (`::ffff:…`), which would get round the rules for IPv4 |
+| Gateway | an IP address, by the same rule as an address, inside the subnet of one of the addresses, or an IPv6 link-local address |
+| DNS server | an IP address only: no port, interface or server name; not multicast, broadcast or unspecified; at most 8 |
 | Private, preshared and public key | exactly 44 characters of Base64 that decode to 32 bytes and encode back to the same text; not all zero. So a key cannot start with `@`, which networkd reads as a credential name. |
 | Listen port | 0 (automatic) to 65535 |
-| Endpoint | an IPv4 address, an IPv6 address in brackets, or a host name of at most 253 characters (labels of 1 to 63 `A-Z a-z 0-9 -`), then `:` and a port from 1 to 65535 |
+| Endpoint | an IPv4 address, an IPv6 address in brackets, or a host name of at most 253 characters (labels of 1 to 63 `A-Z a-z 0-9 -`, with no `-` at either end; the last label is not all digits, as in a mistyped address), then `:` and a port from 1 to 65535. An address is not multicast, broadcast or unspecified. |
 | Allowed IPs | addresses with a prefix length, 1 to 64 for each peer; bits after the prefix are cleared |
 | Keepalive | 0 to 65535 |
 | Peers | 1 to 16, each with a different public key |
@@ -257,11 +276,18 @@ those it meant to write.
     keys (tried), and its key parser does not print the value (source,
     `wireguard.c`).
 -   **In memory**, the helper clears the decoded keys and the finished file text
-    after use. No old text with a key is kept, because VPN files are never
-    replaced or restored. The D-Bus message is not cleared: it passes through
-    buffers of the bus, the kernel and the D-Bus library that the helper does not
-    control. So the helper exits as soon as `AddWireGuard` has replied and no
-    other call waits, and it never writes a core dump. Swap can still hold a copy.
+    after use. `List`, the digest check and the search for a second VPN that takes
+    all traffic read `.netdev` files, and that text is cleared too. No old text with
+    a key is kept, because VPN files are never replaced or restored. The D-Bus
+    message is not cleared: it passes through buffers of the bus, the kernel and the
+    D-Bus library that the helper does not control. Neither is the working memory of
+    the digest, up to 64 bytes. So the helper exits as soon as `AddWireGuard` has
+    replied and no other call waits, and it never writes a core dump. Swap can still
+    hold a copy.
+-   **The early exit is only for a call that polkit allowed**, whether the change
+    then worked or not. If refused and invalid calls counted too, any local user
+    could make the helper stop and start over and over. The key of such a call stays
+    in memory until the idle exit, at least 60 seconds later.
 -   **Removed** by `RemoveWireGuard`, which deletes the key's file first and then the
     interface, so that the kernel drops the key too. networkd leaves the
     interface up when its file goes away (man `networkctl(1)`, and tried).
@@ -280,6 +306,10 @@ off, so that it never starts networkd on a system that does not use it. networkd
 accepts the call from root without polkit (source; tried). A reload reads all
 files again, and reconfigures only interfaces whose file changed.
 
+While a reload runs, networkd refuses another one with `AlreadyReloading`. The
+helper then tries again every 100 milliseconds, within the 10 seconds that the
+change has. An undo has 10 seconds of its own.
+
 **A good reply from `Reload` proves little.** networkd replies with success for a
 broken file and for a file it cannot read (tried). So the helper looks at the
 result, through `DescribeLink`:
@@ -293,11 +323,13 @@ result, through `DescribeLink`:
 | `RemoveWireGuard` | each file is Midgard's, or absent; at least one exists | `Reload` succeeds and the interface is gone |
 
 If another file still wins after `SetWired`, `AddWireGuard` or `SetHotspot`, the
-change is undone and the error is `ManagedElsewhere`.
+change is undone and the error is `ManagedElsewhere`. The helper waits the full 10
+seconds first, because networkd may still be at work.
 
 **Undo.** For `SetWired`, `RemoveWired` and `SetHotspot`, the helper keeps the old
 text in memory. On failure it puts the old file back, or removes the new one, and
-reloads again. A failed `AddWireGuard` is undone with the steps of
+reloads again. If someone else changed the file in the meantime, it stays, and the
+error is `UndoFailed`. A failed `AddWireGuard` is undone with the steps of
 `RemoveWireGuard`. The caller gets `ApplyFailed` or, if the undo did not work,
 `UndoFailed`. **`RemoveWireGuard` is never undone**, because that would write the
 key to disk again. If it cannot finish, it answers `NotFinished`, and the user
@@ -322,6 +354,8 @@ clear the work:
     does not exist. If it does, the answer is `AlreadyExists`, and the user
     removes the `incomplete` entry first.
 -   A crash during an undo leaves one of the states above.
+-   When systemd stops the service, a change that runs is finished or undone first
+    (tried). Calls that wait for the lock get `Busy`.
 
 **The helper cannot know that a valid setting is a wrong one**, such as a gateway
 that does not answer. The page shows the real state, and the user changes it or
@@ -351,6 +385,14 @@ goes back with `RemoveWired`.
 | `manual` | not in `DHCP=`; `Address=`, `Gateway=` | not in `DHCP=`; `IPv6AcceptRA=no`; `Address=`, `Gateway=` |
 | `off` | not in `DHCP=`; no address | not in `DHCP=`; `IPv6AcceptRA=no`; `LinkLocalAddressing=no`, so there is no link-local address either (tried) |
 
+**Stopping a hotspot can ask for a password**, because `SetHotspot("")` needs
+`set-hotspot` and the kept password may be older than five minutes. If the user
+declines, the access point is off but `05-midgard-hotspot.network` stays. That is
+harmless in station mode, where the file does not match. But it still sets aside an
+administrator's own access point file, and it applies again as soon as the interface
+is in access point mode. So the page puts the old mode back in any case, still shows
+the file that `List` reports, and offers to remove it again.
+
 The hotspot's name and passphrase go to iwd only. The helper never sees them.
 
 **Hotspot file.** It matches the interface name and `WLANInterfaceType=ap`. It
@@ -361,31 +403,32 @@ other interfaces accept router advertisements (man `systemd.network(5)`).
 
 ### IPv4 forwarding after a hotspot
 
-The acceptance criteria of #38 say: "Stopping the hotspot removes what starting it
-added." `IPMasquerade=` makes networkd switch IPv4 forwarding on for the whole
-computer, and nothing switches it off again. While it is on, other computers on
-the same network can send traffic through this one. The maintainer decides:
+`IPMasquerade=` makes networkd switch IPv4 forwarding on for the whole computer,
+and nothing switches it off again. While it is on, other computers on the same
+network can send traffic through this one. The maintainer chose option A in #18:
 
 | Option | Cost |
 |---|---|
-| **A. Leave it on, and say so on the page. Recommended.** | #38 needs an exception for forwarding. The computer forwards until it restarts. |
+| **A. Leave it on, and say so on the page. Chosen.** | #38 has an exception for forwarding. The computer forwards until it restarts. |
 | B. The helper notes the old value, and restores it when the hotspot stops | It breaks containers or virtual machines that started in the meantime and need forwarding. networkd also remembers its own "on": after forwarding was switched off by hand, the next interface that networkd configured had it on again (tried). The helper would need to write kernel settings and keep the old value across its own restarts. |
 | C. As B, and restart networkd | It interrupts every connection that networkd manages, and still breaks containers and virtual machines. |
 | D. The administrator sets `IPv4Forwarding=` in `networkd.conf` | Nothing changes behind the user's back, but the hotspot does not share the connection until someone has done this by hand. |
 
-A is recommended because the other options can break something the user did not
-touch, or do not work without an administrator.
+The other options can break something the user did not touch, or do not work without
+an administrator.
 
 ### Routing for a VPN
 
 **VPN that takes all traffic.** This is a VPN with an allowed IPv4 range wider
 than `/8`, or an allowed IPv6 range wider than `/7`. So `fc00::/7`, the whole
 private IPv6 range, does not count. For such a VPN the helper adds a
-`FirewallMark=`, a `RouteTable=` of its own and two `[RoutingPolicyRule]`
-sections for that family, and `Domains=~.` if DNS servers are given. Other
-traffic then goes into the tunnel, and the tunnel's own packets do not (tried
-for `0.0.0.0/0` and `::/0`). Only one such VPN can exist. For other VPNs,
-`RouteTable=main` adds plain routes.
+`FirewallMark=` and a `RouteTable=` of its own (both 19799), two
+`[RoutingPolicyRule]` sections (priorities 32764 and 32765) for each family with an
+allowed range, and `Domains=~.` if DNS servers are given. Other traffic then goes
+into the tunnel, and the tunnel's own packets do not (tried for `0.0.0.0/0` and
+`::/0`). A family with only narrow ranges needs the rules too, because `RouteTable=`
+moves the routes of both families (tried for `0.0.0.0/0` with `fd08::/64`). Only one
+such VPN can exist. For other VPNs, `RouteTable=main` adds plain routes.
 
 ### Not covered
 
@@ -400,13 +443,17 @@ for `0.0.0.0/0` and `::/0`). Only one such VPN can exist. For other VPNs,
 `midgard-network.service` starts `/usr/lib/ivaldi/ivaldi-network-helper`, with:
 
 ```ini
+[Unit]
+StartLimitIntervalSec=0
+
+[Service]
 Type=dbus
 BusName=io.nodetwo.Midgard.Network1
 SupplementaryGroups=systemd-network
 CapabilityBoundingSet=CAP_NET_ADMIN
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/systemd/network
+ReadWritePaths=-/etc/systemd/network
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
@@ -425,10 +472,18 @@ LimitCORE=0
 
 `CAP_NET_ADMIN` is only for deleting an `mwg-…` interface of kind `wireguard`.
 The group lets root give the `.netdev` file to `systemd-network` without
-`CAP_CHOWN`. A test unit with only `SupplementaryGroups`, `CapabilityBoundingSet`,
-`NoNewPrivileges`, `ProtectSystem`, `ReadWritePaths` and `UMask` from this list
-wrote a file with the right group and mode, reloaded networkd, and could not
-write elsewhere in `/etc` (tried).
+`CAP_CHOWN`. With the whole unit, each method worked with networkd (tried).
+
+**No start limit.** By default systemd refuses a unit that starts more than five
+times in ten seconds, to everyone. The helper starts again after each
+`AddWireGuard`, so a user who adds several VPNs in a row would meet that limit
+(eight in a row worked without it, tried). Only an allowed call or an idle minute
+ends the helper, so without a limit nobody can make it start in a loop.
+
+**The dash in `ReadWritePaths=`** lets the service start without the folder. The
+caller then gets `UnsafeFolder` (tried), and not a failed start. If the folder is
+made while the helper runs, it is read-only for that helper, and a change answers
+`WriteFailed` until the helper has exited.
 
 ## Tests and the other root folder
 
@@ -436,15 +491,27 @@ write elsewhere in `/etc` (tried).
     the expected owner, the bus, polkit, networkd and the "delete interface" step
     from its caller. Unit tests pass a temporary folder and fakes.
 -   The installed program passes fixed values: `/etc/systemd/network`, user 0 and
-    the system bus. It reads **no** argument, environment variable or settings
-    file, and it exits with an error if it is given an argument.
+    the system bus at `/run/dbus/system_bus_socket`. It reads **no** argument,
+    environment variable or settings file, and it exits with an error if it is given
+    an argument or does not run as root. It gives the address of the bus itself,
+    because the D-Bus library would ask an environment variable for it.
 -   To run the helper on a private bus, a separate Cargo example,
-    `examples/dev-helper.rs`, takes `--root` and `--bus`. It refuses to run as
-    user 0 and refuses a root of `/`. `cargo build --release` does not build
-    examples, and the package installs programs by name.
--   Tests check that the installed program refuses arguments and ignores
-    environment variables that look like an override, and that
-    `contrib/aur/PKGBUILD` does not name the example.
+    `network-helper/examples/dev-helper`, takes `--root` and `--bus`. It brings
+    stand-ins for networkd and polkit, so a page can be tried without either. The
+    stand-in for polkit allows everything. The example refuses to run as user 0, a
+    root of `/` and the system bus. `cargo build --release` does not build examples,
+    and the package installs programs by name.
+-   Tests check that the installed program refuses arguments, that its source reads
+    no environment variable, and that `contrib/aur/PKGBUILD` does not name the
+    example. The program is not started to show the second, because it would use the
+    real system bus.
+-   `network-helper/tests/private_bus.rs` starts a `dbus-daemon` of its own.
+
+```bash
+mkdir -p /path/to/scratch
+dbus-run-session -- sh -c 'cargo run -p ivaldi-network-helper --example dev-helper -- \
+  --root /path/to/scratch --bus "$DBUS_SESSION_BUS_ADDRESS"'
+```
 
 ## Threat model
 
@@ -473,7 +540,7 @@ network.
 | to read a key through the helper, an error or a log | keys are never returned, logged or put in an error; file mode `0640` |
 | to make networkd read another file or a credential | no path argument; a key cannot start with `@` |
 | to learn about VPNs from another account | `read` needs an active local session of the caller's own user |
-| to block the service or flood the user with prompts | limits on size and counts, and on waiting calls for each connection and user; a prompt only when the call allows it |
+| to block the service or flood the user with prompts | limits on size and counts, and on waiting calls for each connection and user; a prompt only when the call allows it; no early exit for a refused or invalid call, and no start limit |
 | to point the service at another folder | the installed program has no such option |
 
 ### What risk is left
@@ -491,7 +558,8 @@ network.
     the first case only for later calls, and costs a password for each change.
 3.  **A remote login can count as local.** If the user also has an active desktop
     session, a program started over SSH with `systemd-run --user` can read the
-    saved settings with no password. It can also ask for a change, and the prompt
+    saved settings with no password, even while the desktop session is switched
+    away. It can also ask for a change, and the prompt
     then appears on the desktop, where the person at the computer may accept it.
     It cannot change anything without an administrator's password. The helper
     cannot tell the two apart by polkit's answer. Asking for a password for
@@ -525,10 +593,11 @@ network.
     then also has address and DHCP settings for an access point (source, `ap.c`).
     The interface got one address in the trial, but which DHCP server would
     answer a client was not seen. The hotspot task must settle this.
--   The full service unit above. Only the settings named there were tried.
--   A polkit password prompt. `read` and `set-wired` were tried with `pkcheck` from
-    local and remote sessions, but no password was typed. An inactive session was
-    not tried.
--   `UseDNS=no` together with an own DNS list, a VPN that takes all traffic with
-    ranges other than `/0`, and versions other than those listed in
+-   A graphical polkit prompt. The password was typed into polkit's text agent on a
+    console: the right one saved the file, and a wrong one was refused (tried).
+-   How long polkit keeps a password, and for which processes.
+-   A crash or a power cut in the middle of a change on a real system. Unit tests
+    cover the states that a crash leaves.
+-   `UseDNS=no` on a network that offers DNS servers, a VPN that takes all traffic
+    with ranges other than `/0`, and versions other than those listed in
     [Sources](#sources).

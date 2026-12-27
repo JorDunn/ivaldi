@@ -15,7 +15,10 @@ url='https://github.com/JorDunn/ivaldi'
 license=('MIT OR Apache-2.0')
 # The window loads libxkbcommon, wayland and the Vulkan loader when it opens, so they do
 # not show in the program's list of linked libraries.
-depends=('gcc-libs' 'glibc' 'libxkbcommon' 'wayland' 'vulkan-icd-loader')
+# dbus, polkit and systemd: the service that saves network settings. Its tests start a
+# private dbus-daemon.
+depends=('gcc-libs' 'glibc' 'libxkbcommon' 'wayland' 'vulkan-icd-loader'
+         'dbus' 'polkit' 'systemd')
 # git: libmidgard is a git dependency, which `cargo fetch` downloads.
 makedepends=('cargo' 'git')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
@@ -50,6 +53,18 @@ package() {
   ln -s "$pkgname" "$pkgdir/usr/bin/midgard-settings"
   install -Dm644 -t "$pkgdir/usr/share/applications" \
     contrib/io.nodetwo.Midgard.Settings.desktop
+  # The service that saves network settings. The bus starts it when it is called, so there
+  # is nothing to enable.
+  install -Dm755 target/release/ivaldi-network-helper \
+    "$pkgdir/usr/lib/ivaldi/ivaldi-network-helper"
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" \
+    contrib/network-helper/midgard-network.service
+  install -Dm644 -t "$pkgdir/usr/share/dbus-1/system-services" \
+    contrib/network-helper/io.nodetwo.Midgard.Network1.service
+  install -Dm644 -t "$pkgdir/usr/share/dbus-1/system.d" \
+    contrib/network-helper/io.nodetwo.Midgard.Network1.conf
+  install -Dm644 -t "$pkgdir/usr/share/polkit-1/actions" \
+    contrib/network-helper/io.nodetwo.Midgard.Network1.policy
   install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
   install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
 }

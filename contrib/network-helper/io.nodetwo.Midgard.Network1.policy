@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Midgard</vendor>
+  <vendor_url>https://github.com/JorDunn/ivaldi</vendor_url>
+
+  <action id="io.nodetwo.Midgard.Network1.read">
+    <description>Read Midgard's network settings</description>
+    <message>Authentication is required to read the saved network settings</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
+  <action id="io.nodetwo.Midgard.Network1.set-wired">
+    <description>Change wired network settings</description>
+    <message>Authentication is required to change the settings of a wired network connection</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="io.nodetwo.Midgard.Network1.set-wireguard">
+    <description>Add and remove WireGuard VPNs</description>
+    <message>Authentication is required to add or remove a WireGuard VPN</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="io.nodetwo.Midgard.Network1.set-hotspot">
+    <description>Share the connection as a Wi-Fi hotspot</description>
+    <message>Authentication is required to change the network settings of the Wi-Fi hotspot</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+</policyconfig>
