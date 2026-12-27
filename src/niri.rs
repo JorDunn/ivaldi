@@ -44,6 +44,7 @@
 //! Only the KDL, the `include` lines and the number of the sections are checked. A setting
 //! that niri does not accept is not noticed here.
 
+pub mod outputs;
 #[cfg(test)]
 mod tests;
 
@@ -89,7 +90,7 @@ const REPEATED: [&str; 7] = [
 /// How often the files are looked at, as often as niri does.
 const LOOK: Duration = Duration::from_millis(500);
 
-/// Where a niri config can be.
+/// Where a niri config can be, and the socket of the niri that runs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Places {
     /// The file that `NIRI_CONFIG` names.
@@ -100,6 +101,8 @@ pub struct Places {
     pub home: Option<PathBuf>,
     /// The system's niri config.
     pub system: PathBuf,
+    /// The IPC socket that `NIRI_SOCKET` names, for [`outputs`].
+    pub socket: Option<PathBuf>,
 }
 
 impl Places {
@@ -123,6 +126,7 @@ impl Places {
             config_home,
             home,
             system: PathBuf::from("/etc/niri/config.kdl"),
+            socket: path("NIRI_SOCKET"),
         }
     }
 
@@ -134,6 +138,7 @@ impl Places {
             config_home: Some(dir.join("config")),
             home: Some(dir.join("home")),
             system: dir.join("etc/niri/config.kdl"),
+            socket: Some(dir.join("niri.sock")),
         }
     }
 

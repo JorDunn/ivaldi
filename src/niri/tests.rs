@@ -441,6 +441,9 @@ fn the_places_come_from_the_environment_as_niri_reads_it() {
     let own = places(&[("NIRI_CONFIG", "/c.kdl")]);
     assert_eq!(own.niri_config, Some("/c.kdl".into()));
     assert_eq!(own.system, Path::new("/etc/niri/config.kdl"));
+    assert_eq!(own.socket, None);
+    let socket = places(&[("NIRI_SOCKET", "/run/niri.sock")]).socket;
+    assert_eq!(socket, Some("/run/niri.sock".into()));
 }
 
 #[test]
