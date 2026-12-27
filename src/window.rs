@@ -23,16 +23,17 @@ use midgard::theme::{SIZES, TypeRole};
 use midgard::widget::{self, SidebarEntry, text};
 use midgard::{Chrome, ColorExt, Icon, Theme, convert, style};
 
-use crate::focus::focusable;
+use crate::focus::{focusable, scroll_into_view};
 use crate::pages::{self, Entry, PageMessage};
 
 const APP_ID: &str = "io.nodetwo.Midgard.Settings";
 const TITLE: &str = "Settings";
 const CHROME: Chrome = Chrome::Window;
 
-/// The widget ids of the search field and the page list.
+/// The widget ids of the search field, the page list and the scrolling part of the page.
 const SEARCH: &str = "search";
 const PAGE_LIST: &str = "pages";
+const PAGE: &str = "page";
 
 /// Opens the window and returns when the user closes it.
 pub fn run() -> iced::Result {
@@ -148,8 +149,10 @@ impl App {
             Message::FocusSearch => {
                 return operation::focus(SEARCH).chain(operation::select_all(SEARCH));
             }
-            Message::FocusNext => return operation::focus_next(),
-            Message::FocusPrevious => return operation::focus_previous(),
+            Message::FocusNext => return operation::focus_next().chain(scroll_into_view(PAGE)),
+            Message::FocusPrevious => {
+                return operation::focus_previous().chain(scroll_into_view(PAGE));
+            }
             // A closing window has left its page, so it stays on that one.
             Message::Open(index) if index == self.open || self.closing => {}
             Message::Open(index) => {
@@ -353,6 +356,7 @@ impl App {
                 .width(Fill)
                 .spacing(theme.sizes.island_gap),
         )
+        .id(PAGE)
         .direction(Direction::Vertical(
             Scrollbar::new()
                 .width(rail)

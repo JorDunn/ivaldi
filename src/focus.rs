@@ -1,11 +1,13 @@
-//! Keyboard focus for controls that iced gives none, such as buttons: [`focusable`].
+//! Keyboard focus: [`focusable`] gives it to controls that iced gives none, such as
+//! buttons, and [`scroll_into_view`] keeps the control that has it on screen.
 
-use iced::advanced::widget::operation::Focusable;
-use iced::advanced::widget::{Operation, Tree, tree};
+use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_to};
+use iced::advanced::widget::operation::{Focusable, Outcome, Scrollable};
+use iced::advanced::widget::{Id, Operation, Tree, operate, tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget, layout, overlay, renderer};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::container;
-use iced::{Border, Element, Event, Length, Rectangle, Size, Vector, mouse, touch};
+use iced::{Border, Element, Event, Length, Rectangle, Size, Task, Vector, mouse, touch};
 use midgard::{Chrome, Theme, style};
 
 /// Makes a control one stop in the order of the Tab key. While it has the focus it shows
@@ -29,6 +31,94 @@ pub fn focusable<'a, M: Clone + 'a>(
         ring: style::focus_border(theme, chrome, theme.geometry.radius.control + reserved),
         on_press,
     })
+}
+
+/// Scrolls the scrollable with the id `page` down or up until the control in it that has
+/// the focus is in view. A control that does not fit shows its top. Nothing moves when
+/// the control is already in view, or when the focus is not in that scrollable.
+pub fn scroll_into_view<M: Send + 'static>(page: &'static str) -> Task<M> {
+    operate(Find {
+        page: page.into(),
+        entering: false,
+        place: Place::default(),
+        view: None,
+        control: None,
+    })
+    .discard()
+}
+
+/// Finds the focused control in the page, then scrolls to it.
+struct Find {
+    page: Id,
+    /// The scrollable that was just met is the page, so its content comes next.
+    entering: bool,
+    /// Where the operation is now.
+    place: Place,
+    /// The visible part of the page, and how far the page is scrolled.
+    view: Option<(Rectangle, Vector)>,
+    /// The focused control, where the layout has it: not moved by the page's scrolling.
+    control: Option<Rectangle>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Place {
+    in_page: bool,
+    /// Inside a scrollable of the page's own, such as a list: where it is. It scrolls
+    /// to its own entry, so the page brings the whole of it into view.
+    list: Option<Rectangle>,
+}
+
+impl Operation for Find {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        let outer = self.place;
+        self.place.in_page |= std::mem::take(&mut self.entering);
+        operate(self);
+        self.place = outer;
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        _content_bounds: Rectangle,
+        translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        if id == Some(&self.page) {
+            self.entering = true;
+            self.view = Some((bounds, translation));
+        } else if self.place.in_page {
+            // The outermost one is where the layout says, whatever is inside it.
+            self.place.list.get_or_insert(bounds);
+        }
+    }
+
+    fn focusable(&mut self, _id: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+        if self.place.in_page && state.is_focused() {
+            self.control = Some(self.place.list.unwrap_or(bounds));
+        }
+    }
+
+    fn finish(&self) -> Outcome<()> {
+        let (Some((view, scrolled)), Some(control)) = (self.view, self.control) else {
+            return Outcome::None;
+        };
+        let top = control.y - view.y;
+        let bottom = top + control.height;
+        // Rounded outwards, because iced draws the page at a whole offset.
+        let offset = if top < scrolled.y {
+            top.floor()
+        } else if bottom > scrolled.y + view.height {
+            (bottom - view.height).ceil().min(top.floor())
+        } else {
+            return Outcome::None;
+        };
+        let offset = AbsoluteOffset {
+            x: None,
+            y: Some(offset),
+        };
+        Outcome::Chain(Box::new(scroll_to(self.page.clone(), offset)))
+    }
 }
 
 struct Stop<'a, M> {

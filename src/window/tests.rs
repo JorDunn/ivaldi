@@ -6,19 +6,23 @@ use std::task::{Context, Poll, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use iced::advanced::widget::operation::{Focusable, Operation, Outcome, Scrollable};
+use iced::advanced::widget::{Id, operate};
 use iced::advanced::{clipboard, subscription};
 use iced::futures::channel::{mpsc as async_mpsc, oneshot};
 use iced::futures::executor::block_on;
 use iced::futures::future::{Either, select};
 use iced::futures::{StreamExt, stream};
-use iced::widget::button;
-use iced::{Event, Font, Pixels, mouse};
+use iced::widget::operation::{AbsoluteOffset, scroll_to};
+use iced::widget::{Space, button, column, container, text_input};
+use iced::{Event, Font, Pixels, Rectangle, Vector, mouse};
 use iced_test::core::renderer::{Headless, Style};
 use iced_test::runtime::futures::Runtime;
 use iced_test::runtime::user_interface::{Cache, UserInterface};
 use iced_test::runtime::{Action, task, window as window_task};
 use iced_test::simulator;
 use midgard::theme::Mode;
+use midgard::widget::{self, SidebarEntry};
 
 use super::*;
 use crate::pages::{Page, entry};
@@ -893,4 +897,244 @@ fn the_limit_also_holds_when_the_method_of_the_page_does_not_return() {
     live.app.end = Arc::new(|| ENDED.store(true, Ordering::SeqCst));
     live.send(Message::Close);
     assert!(ENDED.load(Ordering::SeqCst));
+}
+
+/// A page much taller than the window, with each kind of control that takes the focus.
+/// The controls are apart by more than the window's height, except for the first two.
+struct TallPage;
+
+impl Page for TallPage {
+    type Message = &'static str;
+
+    fn title(&self) -> &str {
+        "Tall"
+    }
+
+    fn view<'a>(&'a self, theme: &'a Theme) -> Element<'a, Self::Message> {
+        let stop = |label| {
+            let press = button(label).on_press("press");
+            focusable(theme, CHROME, "press", press)
+        };
+        let apart = || Space::new().height(ROOM.height);
+        let field = text_input("Field", "").on_input(|_| "typed");
+        let search = widget::search_field(
+            theme,
+            CHROME,
+            Icon::Search,
+            "Filter",
+            "",
+            |_| "typed",
+            "cleared",
+            "filter".into(),
+        );
+        let tall = button("Tall").height(2.0 * ROOM.height).on_press("press");
+        let entries = ["One", "Two"].map(|title| SidebarEntry {
+            title: title.into(),
+            icon: None,
+        });
+        let list = widget::sidebar_list(theme, CHROME, "choices", entries, None, |_| "chosen");
+        column![
+            stop("First"),
+            stop("Second"),
+            apart(),
+            field,
+            apart(),
+            search,
+            apart(),
+            focusable(theme, CHROME, "press", tall),
+            apart(),
+            container(list).height(ROOM.height / 2.0),
+            apart(),
+            stop("Last"),
+        ]
+        .into()
+    }
+}
+
+/// The stops of the header and the sidebar, which come before those of the page.
+const OUTSIDE: usize = 3;
+/// The stops of [`TallPage`].
+const INSIDE: usize = 7;
+/// The place of the tall control among the stops of [`TallPage`].
+const TALL: usize = 4;
+
+/// The scrolling part of the page, and the control with the focus if it is in there.
+#[derive(Clone, Copy, Default)]
+struct Shown {
+    view: Rectangle,
+    offset: f32,
+    /// Where the control is on the screen. For a control that scrolls its own content,
+    /// such as a list, this is its scrolling part.
+    control: Option<Rectangle>,
+}
+
+/// Reads [`Shown`].
+#[derive(Clone, Default)]
+struct Look {
+    shown: Shown,
+    /// The scrollable that was just met is the page's.
+    entering: bool,
+    inside: bool,
+    /// How far the page is scrolled.
+    scrolled: Vector,
+    /// A scrollable inside the page, on the screen, and how far it is scrolled.
+    nested: Option<(Rectangle, Vector)>,
+}
+
+impl Operation<Shown> for Look {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Shown>)) {
+        let outer = (self.inside, self.nested);
+        self.inside |= std::mem::take(&mut self.entering);
+        operate(self);
+        (self.inside, self.nested) = outer;
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        _content: Rectangle,
+        translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        if id == Some(&Id::from(PAGE)) {
+            self.entering = true;
+            self.scrolled = translation;
+            self.shown.view = bounds;
+            self.shown.offset = translation.y;
+        } else if self.inside {
+            self.nested = Some((bounds - self.scrolled, translation));
+        }
+    }
+
+    fn focusable(&mut self, _id: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+        if self.inside && state.is_focused() {
+            self.shown.control = Some(match self.nested {
+                Some((part, _)) => part,
+                None => bounds - self.scrolled,
+            });
+        }
+    }
+
+    fn finish(&self) -> Outcome<Shown> {
+        Outcome::Some(self.shown)
+    }
+}
+
+impl Harness {
+    fn tall() -> Self {
+        Self::with_pages(Theme::default(), vec![entry(TallPage)], Log::default())
+    }
+
+    fn shown(&mut self) -> Shown {
+        let task: Task<Shown> = operate(Look::default());
+        let mut actions = task::into_stream(task).expect("the task has an operation");
+        let Some(Action::Widget(mut look)) = block_on(actions.next()) else {
+            panic!("the task has no widget operation");
+        };
+        self.with_ui(|ui, renderer| ui.operate(renderer, look.as_mut()));
+        look.finish();
+        drop(look);
+        block_on(actions.next()).map_or_else(
+            || panic!("the operation has no result"),
+            |action| match action {
+                Action::Output(shown) => shown,
+                _ => panic!("the operation did something else"),
+            },
+        )
+    }
+
+    fn scroll(&mut self, offset: f32) {
+        self.run(scroll_to(
+            PAGE,
+            AbsoluteOffset {
+                x: None,
+                y: Some(offset),
+            },
+        ));
+    }
+
+    fn shift_tab(&mut self) {
+        self.key_with(Key::Named(Named::Tab), Modifiers::SHIFT);
+    }
+
+    /// The control of the page's stop `stop` has the focus and can be seen.
+    #[track_caller]
+    fn assert_stop_in_view(&mut self, stop: usize) {
+        let Shown { view, control, .. } = self.shown();
+        let control = control.unwrap_or_else(|| panic!("stop {stop} has no focus"));
+        let top = control.y - view.y;
+        if stop == TALL {
+            assert!(control.height > view.height);
+            assert!(top.abs() < 1.0, "stop {stop}: its top is at {top}");
+        } else {
+            let below = control.y + control.height - (view.y + view.height);
+            assert!(
+                top >= 0.0 && below <= 0.0,
+                "stop {stop}: {control:?} is not in {view:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tab_brings_each_kind_of_control_into_view_and_again_after_wrapping() {
+    let mut harness = Harness::tall();
+    for _ in 0..OUTSIDE {
+        harness.key(Named::Tab);
+    }
+    for stop in 0..INSIDE {
+        harness.key(Named::Tab);
+        harness.assert_stop_in_view(stop);
+    }
+    // One press leaves the last stop, then the header and the sidebar come first again.
+    for _ in 0..=OUTSIDE {
+        harness.key(Named::Tab);
+    }
+    harness.key(Named::Tab);
+    harness.assert_stop_in_view(0);
+}
+
+#[test]
+fn shift_tab_brings_each_kind_of_control_into_view_and_again_after_wrapping() {
+    let mut harness = Harness::tall();
+    for stop in (0..INSIDE).rev() {
+        harness.shift_tab();
+        harness.assert_stop_in_view(stop);
+    }
+    for _ in 0..=OUTSIDE {
+        harness.shift_tab();
+    }
+    harness.shift_tab();
+    harness.assert_stop_in_view(INSIDE - 1);
+}
+
+#[test]
+fn a_control_that_is_already_in_view_does_not_move_the_page() {
+    let mut harness = Harness::tall();
+    for _ in 0..OUTSIDE {
+        harness.key(Named::Tab);
+    }
+    // Far enough to move the first control up, and not out of view.
+    harness.scroll(1.0);
+    harness.key(Named::Tab);
+    let first = harness.shown();
+    assert!(first.control.is_some_and(|c| c.y >= first.view.y));
+    assert_eq!(first.offset, 1.0);
+    harness.key(Named::Tab);
+    assert_eq!(harness.shown().offset, 1.0);
+    harness.shift_tab();
+    assert_eq!(harness.shown().offset, 1.0);
+}
+
+#[test]
+fn the_focus_in_the_header_or_the_page_list_does_not_scroll_the_page() {
+    let mut harness = Harness::tall();
+    harness.scroll(ROOM.height);
+    for stop in 0..OUTSIDE {
+        harness.key(Named::Tab);
+        assert_eq!(harness.shown().offset, ROOM.height, "stop {stop}");
+    }
+    harness.shift_tab();
+    assert_eq!(harness.shown().offset, ROOM.height);
 }
