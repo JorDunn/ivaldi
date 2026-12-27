@@ -22,7 +22,7 @@ pub fn registry() -> Vec<Entry> {
     vec![entry(about::About)]
 }
 
-/// How long a closing window waits for the task of [`Page::left`].
+/// How long a closing window waits for the tasks of [`Page::left`].
 pub const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
 /// One page of settings, with its own state and its own messages.
@@ -63,12 +63,14 @@ pub trait Page: 'static {
     /// The messages of the returned task still reach [`update`](Page::update) after the
     /// page is left.
     ///
-    /// When the window closes, it waits for this task to end, for at most
-    /// [`CLOSE_LIMIT`] (5 seconds), and then closes all the same. It runs this method
-    /// once: a second request to close does nothing. It does not wait for a task that
-    /// [`update`](Page::update) returns then, so put all the work, such as a save, in
-    /// the task returned here. Work on a thread for blocking calls that never returns
-    /// cannot keep the window open, but it can keep the program from ending.
+    /// When the window closes, it waits for this task, and for the task of every page
+    /// left before that still runs, for at most [`CLOSE_LIMIT`] (5 seconds) from the
+    /// request, and then closes all the same. It runs this method once: a second request
+    /// to close does nothing. Meanwhile the controls of the page do nothing. It does not
+    /// wait for a task that [`update`](Page::update) returns, so put all the work, such
+    /// as a save, in the task returned here. Work on a thread for blocking calls that
+    /// never returns cannot keep the window open, but it can keep the program from
+    /// ending.
     fn left(&mut self) -> Task<Self::Message> {
         Task::none()
     }

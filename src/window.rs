@@ -78,10 +78,12 @@ struct App {
     /// The index in `pages` of the page on screen.
     open: usize,
     search: String,
-    /// How long the window waits for the page's last task.
+    /// How long a closing window waits for the tasks of the pages that were left.
     close_limit: Duration,
-    /// The window was asked to close and waits for the open page.
+    /// The window was asked to close and waits for those tasks.
     closing: bool,
+    /// How many of those tasks still run.
+    leaving: usize,
 }
 
 #[derive(Clone)]
@@ -103,8 +105,12 @@ enum Message {
     ToggleMaximize,
     /// The close button, or the compositor's request.
     Close,
-    /// The open page is done, or its time is up.
-    Closed,
+    /// The task of a page that was left has ended.
+    Left,
+    /// A closing window has waited long enough.
+    TimeUp,
+    /// A control of a page in a window that is closing.
+    Ignored,
 }
 
 impl App {
@@ -116,6 +122,7 @@ impl App {
             search: String::new(),
             close_limit: pages::CLOSE_LIMIT,
             closing: false,
+            leaving: 0,
         };
         let opened = app.open(0);
         (app, opened)
@@ -157,7 +164,14 @@ impl App {
             Message::ToggleMaximize => return window::latest().and_then(window::toggle_maximize),
             Message::Close if self.closing => {}
             Message::Close => return self.close(),
-            Message::Closed => return window::latest().and_then(window::close),
+            Message::Left => {
+                self.leaving -= 1;
+                if self.closing && self.leaving == 0 {
+                    return close_window();
+                }
+            }
+            Message::TimeUp => return close_window(),
+            Message::Ignored => {}
         }
         Task::none()
     }
@@ -172,18 +186,20 @@ impl App {
     /// Tells the open page that the user leaves it.
     fn leave(&mut self) -> Task<Message> {
         let index = self.open;
+        self.leaving += 1;
         self.pages[index]
             .left()
             .map(move |message| Message::Page(index, message))
+            .chain(Task::done(Message::Left))
     }
 
-    /// Leaves the open page, and closes the window when the page's task ends or the time
-    /// limit passes, whichever is first.
+    /// Leaves the open page, and closes the window when the tasks of all pages that were
+    /// left have ended or the time limit passes, whichever is first.
     fn close(&mut self) -> Task<Message> {
         self.closing = true;
-        let left = self.leave().chain(Task::done(Message::Closed));
+        let left = self.leave();
         let limit = self.close_limit;
-        // A thread and not an async timer, so that no executor has to drive it.
+        // A thread and not an async timer, so that it needs no timer driver.
         let late = Task::future(async move {
             let (up, wait) = oneshot::channel();
             thread::spawn(move || {
@@ -191,18 +207,24 @@ impl App {
                 let _ = up.send(());
             });
             let _ = wait.await;
-            Message::Closed
+            Message::TimeUp
         });
         Task::batch([left, late])
     }
 
     fn subscription(&self) -> Subscription<Message> {
+        Subscription::batch([live::subscription().map(Message::Appearance), self.events()])
+    }
+
+    /// What the window follows besides the theme: its own events and the open page's.
+    /// Apart from `subscription`, so that a test can run it without libmidgard's file
+    /// watcher.
+    fn events(&self) -> Subscription<Message> {
         let page = self.pages[self.open]
             .subscription()
             .with(self.open)
             .map(|(index, message)| Message::Page(index, message));
         Subscription::batch([
-            live::subscription().map(Message::Appearance),
             window::close_requests().map(|_| Message::Close),
             // Only the presses that no widget took.
             keyboard::listen().filter_map(shortcut),
@@ -315,9 +337,16 @@ impl App {
             text::TextTier::Primary,
             page.title(),
         );
-        let body = page
-            .view(theme)
-            .map(move |message| Message::Page(index, message));
+        // A closing window has left the page, so a change made now would be neither
+        // undone nor waited for.
+        let closing = self.closing;
+        let body = page.view(theme).map(move |message| {
+            if closing {
+                Message::Ignored
+            } else {
+                Message::Page(index, message)
+            }
+        });
         let rail = theme.sizes.progress_girth;
         let page = scrollable(
             column![title, body]
@@ -339,6 +368,10 @@ impl App {
             .height(Fill)
             .into()
     }
+}
+
+fn close_window() -> Task<Message> {
+    window::latest().and_then(window::close)
 }
 
 /// The keys that work anywhere in the window. iced leaves the Tab key to the app.

@@ -3,10 +3,10 @@ use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use iced::advanced::clipboard;
-use iced::futures::StreamExt;
+use iced::advanced::{clipboard, subscription};
 use iced::futures::channel::oneshot;
 use iced::futures::executor::block_on;
+use iced::futures::{StreamExt, stream};
 use iced::widget::button;
 use iced::{Event, Font, Pixels, mouse};
 use iced_test::core::renderer::{Headless, Style};
@@ -89,8 +89,9 @@ impl Page for LeavingPage {
         Task::none()
     }
 
-    fn view<'a>(&'a self, _theme: &'a Theme) -> Element<'a, Self::Message> {
-        Space::new().into()
+    fn view<'a>(&'a self, theme: &'a Theme) -> Element<'a, Self::Message> {
+        let press = button("Press").on_press("press");
+        focusable(theme, CHROME, "press", press)
     }
 }
 
@@ -105,6 +106,10 @@ fn slow_save() -> Task<&'static str> {
         let _ = wait.await;
         "saved"
     })
+}
+
+fn quick_save() -> Task<&'static str> {
+    Task::done("saved")
 }
 
 fn hanging_save() -> Task<&'static str> {
@@ -288,15 +293,19 @@ impl Harness {
 
     /// A window with two pages that have work to finish. The first one is open.
     fn leaving(last: Last) -> Self {
+        Self::leaving_each(last, last)
+    }
+
+    fn leaving_each(first: Last, second: Last) -> Self {
         let log = Log::default();
-        let page = |title| {
+        let page = |title, last| {
             entry(LeavingPage {
                 title,
                 log: log.clone(),
                 last,
             })
         };
-        let pages = vec![page("Displays"), page("Sound")];
+        let pages = vec![page("Displays", first), page("Sound", second)];
         Self::with_pages(Theme::default(), pages, log.clone())
     }
 
@@ -555,4 +564,68 @@ fn a_window_that_is_closing_does_not_leave_a_page_again() {
 #[test]
 fn the_compositors_close_request_is_left_to_the_app() {
     assert!(!window_settings().exit_on_close_request);
+}
+
+#[test]
+fn closing_also_waits_for_the_task_of_a_page_left_before() {
+    let mut harness = Harness::leaving_each(slow_save, quick_save);
+    harness.app.close_limit = Duration::from_secs(60);
+    // The first page's task still runs when the window is asked to close.
+    let first = harness.app.update(Message::Open(1));
+    let close = harness.app.update(Message::Close);
+    harness.run(Task::batch([first, close]));
+    assert_eq!(
+        harness.log(),
+        [
+            "Displays left",
+            "Sound left",
+            "Sound got saved",
+            "Displays got saved",
+            "closed"
+        ]
+    );
+}
+
+#[test]
+fn a_task_of_a_page_left_before_that_hangs_cannot_keep_the_window_open() {
+    let mut harness = Harness::leaving_each(hanging_save, quick_save);
+    harness.app.close_limit = Duration::from_millis(10);
+    let _hanging = harness.app.update(Message::Open(1));
+    harness.send(Message::Close);
+    assert_eq!(
+        harness.log(),
+        ["Displays left", "Sound left", "Sound got saved", "closed"]
+    );
+}
+
+#[test]
+fn the_controls_of_a_page_do_nothing_while_the_window_closes() {
+    let mut harness = Harness::leaving(hanging_save);
+    let _waiting = harness.app.update(Message::Close);
+    harness.log();
+    let mut ui = simulator::simulator(harness.app.view());
+    ui.click("Press").expect("the button is on the page");
+    let messages: Vec<_> = ui.into_messages().collect();
+    for message in messages {
+        harness.send(message);
+    }
+    assert_eq!(harness.log(), [""; 0]);
+}
+
+#[test]
+fn the_compositors_close_request_asks_the_window_to_close() {
+    let harness = Harness::new();
+    let request = subscription::Event::Interaction {
+        window: harness.window,
+        event: Event::Window(window::Event::CloseRequested),
+        status: iced::event::Status::Ignored,
+    };
+    let messages: Vec<_> = subscription::into_recipes(harness.app.events())
+        .into_iter()
+        .flat_map(|recipe| {
+            let events = stream::iter([request.clone()]).boxed();
+            block_on(recipe.stream(events).collect::<Vec<_>>())
+        })
+        .collect();
+    assert!(matches!(messages[..], [Message::Close]));
 }
