@@ -57,7 +57,7 @@ fn help<'a>(theme: &Theme, help: Option<&'a str>) -> Option<Element<'a, Message>
 }
 
 /// A line that also breaks inside a word that is too long for it.
-fn wrapped(line: iced::widget::Text<'_>) -> iced::widget::Text<'_> {
+pub fn wrapped(line: iced::widget::Text<'_>) -> iced::widget::Text<'_> {
     line.width(Fill).wrapping(Wrapping::WordOrGlyph)
 }
 
@@ -149,13 +149,17 @@ fn control<'a>(
 }
 
 /// The width of a control with a field. In a narrow page the row puts it under the words.
-fn sized<'a>(theme: &Theme, input: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+pub fn sized<'a, M: 'a>(theme: &Theme, input: impl Into<Element<'a, M>>) -> Element<'a, M> {
     container(input).width(theme.sizes.menu_width).into()
 }
 
 /// A button that is a stop of the Tab key, also while it does nothing: the press before can
 /// be the reason for that, and the focus must not be lost then.
-fn press<'a>(theme: &Theme, label: &'a str, message: Option<Message>) -> Element<'a, Message> {
+pub fn press<'a, M: Clone + 'a>(
+    theme: &Theme,
+    label: &'a str,
+    message: Option<M>,
+) -> Element<'a, M> {
     let button = widget::pill_button(theme, CHROME, label, message.clone(), false);
     stop(theme, button, message)
 }
@@ -173,11 +177,11 @@ fn icon<'a>(theme: &Theme, icon: Icon, message: Option<Message>) -> Element<'a, 
 }
 
 /// Enter or Space sends `message`.
-fn stop<'a>(
+fn stop<'a, M: Clone + 'a>(
     theme: &Theme,
-    control: Element<'a, Message>,
-    message: Option<Message>,
-) -> Element<'a, Message> {
+    control: Element<'a, M>,
+    message: Option<M>,
+) -> Element<'a, M> {
     widget::focus_stop(theme, CHROME, control, move |key| match key {
         Named::Enter | Named::Space => message.clone(),
         _ => None,
@@ -244,7 +248,7 @@ fn menu<'a>(theme: &'a Theme, index: usize, field: &'a Field) -> Element<'a, Mes
 }
 
 /// The space in a field or a menu, which makes it as tall as a button.
-fn padding(theme: &Theme) -> [f32; 2] {
+pub fn padding(theme: &Theme) -> [f32; 2] {
     let body = theme.typography.role(TypeRole::Body).size;
     let line = LineHeight::default().to_absolute(body.into()).0;
     let above = (theme.sizes.hit_target_bar - line) / 2.0;

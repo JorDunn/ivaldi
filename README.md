@@ -9,7 +9,7 @@ changing how the whole desktop looks and behaves.
 
 ## Status
 
-The settings window has four pages of its own so far:
+The settings window has five pages of its own so far:
 
 - **About**, the page that it opens with, shows the version, the current theme, and the
   choice of mode and reduced motion.
@@ -29,7 +29,17 @@ lists are offered by name, and any other text can be typed. niri takes the `xkb`
 your niri config no longer counts, and the page says so. The page also says when niri
 does not include `midgard.kdl`, without which these settings have no effect.
 
-The fourth page, **niri**, shows whether your niri config includes the two files that
+The fourth page, **Displays**, sets the resolution and refresh rate, scale, position and
+rotation of each monitor that niri reports, and whether it is on, in the `[displays]` table
+of `config.toml`. After a change it asks whether to keep it. Without an answer within 15
+seconds the previous settings are saved back, and also with **Revert**, when you go to
+another page and when you close the window. The last monitor that is on cannot be turned off
+here. Settings of a monitor that is not connected stay in the file. Midgard's settings for a
+monitor take the place of the whole `output` block that your niri config has for it, and the
+page says so before the first change. The page only asks niri which monitors there are; it
+never changes one itself.
+
+The fifth page, **niri**, shows whether your niri config includes the two files that
 Midgard owns: `midgard-outputs.kdl` for the monitors and `midgard.kdl` for everything else.
 niri follows Midgard's settings only then. Where a line is missing or in the wrong place,
 the page says so, names what is on the wrong side of it and shows the line to add, with a
@@ -66,6 +76,7 @@ from the keyboard:
 | Enter | In the name of a theme: save it |
 | Left, Right | Change the mode or reduced motion, on the Appearance page |
 | Up, Down | Choose another value in the menu that has the focus |
+| Up, Down, then Enter | The same in a menu of the Displays page. Escape goes back |
 | Enter, or leaving the field | Save the text in a field |
 | Ctrl+F | Go to the search field and select its text |
 
@@ -122,3 +133,6 @@ Licensed under either of
 - MIT license ([LICENSE-MIT](LICENSE-MIT))
 
 at your option.
+
+The list of monitors comes through `niri-ipc`, which is under GPL-3.0-or-later. A built
+program contains it, so the program as a whole is under the terms of the GPL.

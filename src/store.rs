@@ -106,7 +106,7 @@ use iced::futures::{SinkExt, Stream};
 use iced::{Subscription, Task, stream};
 use midgard::live::system;
 use midgard::theme::{Preference, Selection};
-use midgard_config::{Config, Edit};
+use midgard_config::{Config, ConfigError, Edit};
 use serde::de::DeserializeOwned;
 
 use file::Files;
@@ -557,6 +557,27 @@ where
         self.queue(Some(value), move |files| {
             let saved = edit(files.config.edit(&table)).save();
             saved.map(drop).map_err(|error| Error::Save(cause(error)))
+        })
+    }
+
+    /// As [`save`](Self::save), for a change that depends on what the file says when the
+    /// save has its turn, such as one that must not undo what another program changed.
+    ///
+    /// `change` gets the table as it is then and an empty edit of it, which it fills in and
+    /// saves itself. It runs on the store's thread, and not at all when the table cannot be
+    /// read.
+    pub fn save_with(
+        &mut self,
+        value: T,
+        change: impl for<'a> FnOnce(T, Edit<'a>) -> Result<(), ConfigError> + Send + 'static,
+    ) -> Task<Event<T>> {
+        let table = self.file.clone();
+        self.queue(Some(value), move |files| {
+            let now = table.read(files).map_err(|error| match error {
+                Error::Load(cause) => Error::Save(cause),
+                other => other,
+            })?;
+            change(now, files.config.edit(&table.name)).map_err(|error| Error::Save(cause(error)))
         })
     }
 }

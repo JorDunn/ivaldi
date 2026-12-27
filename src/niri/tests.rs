@@ -367,7 +367,7 @@ fn a_pipe_in_place_of_a_file_is_not_waited_for() {
     assert!(Command::new("mkfifo").arg(pipe).status().unwrap().success());
     let (done, wait) = mpsc::channel();
     let places = home.places();
-    thread::spawn(move || done.send(read(&places)));
+    thread::spawn(move || drop(done.send(read(&places))));
     let found = wait.recv_timeout(LIMIT).expect("the read ends");
     assert!(found.items.unwrap_err().contains("not a file"));
 }

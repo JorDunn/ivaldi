@@ -45,10 +45,11 @@ impl Fake {
                 let mut stream = stream.unwrap();
                 let mut question = String::new();
                 let _ = io::BufReader::new(&stream).read_line(&mut question);
-                let _ = writeln!(stream, "{}", says.lock().unwrap());
+                // First, so that who has the answer finds the question.
                 if out.send(question).is_err() {
                     break;
                 }
+                let _ = writeln!(stream, "{}", says.lock().unwrap());
             }
         });
         Self { dir, answer, asked }

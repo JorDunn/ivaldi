@@ -110,6 +110,13 @@ impl Trial {
     /// Opens the page at this place of the list, and waits for its settings.
     pub(super) fn open(&mut self, page: usize) {
         self.window.send(Message::Open(page));
+        self.listen();
+        let first = self.sent.recv_timeout(LIMIT).expect("the settings come");
+        self.window.send(first);
+    }
+
+    /// Starts the subscriptions that the window has now. The ones from before end.
+    pub(super) fn listen(&mut self) {
         let (out, sent) = mpsc::channel();
         for recipe in into_recipes(self.window.app.events()) {
             let out = out.clone();
@@ -123,8 +130,6 @@ impl Trial {
             });
         }
         self.sent = sent;
-        let first = self.sent.recv_timeout(LIMIT).expect("the settings come");
-        self.window.send(first);
     }
 
     /// The example, open.

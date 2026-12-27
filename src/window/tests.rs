@@ -1,3 +1,4 @@
+mod displays;
 mod input;
 mod niri;
 mod page_files;
