@@ -1,0 +1,33 @@
+# The bus starts this service when it is called. It does not run at boot, and it exits when
+# it is idle. docs/NETWORK-HELPER.md explains each setting.
+[Unit]
+Description=Save network settings for the Midgard desktop
+Documentation=https://github.com/JorDunn/ivaldi/blob/main/docs/NETWORK-HELPER.md
+# The service exits and starts often by design: after each WireGuard key it got, and after
+# each idle minute. With a limit, a start could be refused to everyone.
+StartLimitIntervalSec=0
+
+[Service]
+Type=dbus
+BusName=io.nodetwo.Midgard.Network1
+ExecStart=/usr/lib/ivaldi/ivaldi-network-helper
+SupplementaryGroups=systemd-network
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+# The dash: without the folder the service still starts, and says what is wrong.
+ReadWritePaths=-/etc/systemd/network
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+LimitCORE=0
