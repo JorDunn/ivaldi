@@ -293,19 +293,19 @@ impl Operation for Part {
 }
 
 fn note(control: usize) -> String {
-    format!("control-{control}-note")
+    format!("form-0-control-{control}-note")
 }
 
 fn field(control: usize) -> String {
-    format!("control-{control}")
+    format!("form-0-control-{control}")
 }
 
 fn row(control: usize, row: usize) -> String {
-    format!("control-{control}-row-{row}")
+    format!("form-0-control-{control}-row-{row}")
 }
 
 fn button(control: usize, row: usize, button: usize) -> String {
-    format!("control-{control}-row-{row}-button-{button}")
+    format!("form-0-control-{control}-row-{row}-button-{button}")
 }
 
 #[test]
@@ -919,10 +919,15 @@ fn a_change_from_outside_takes_no_focus_from_another_control_and_gives_none() {
 #[test]
 fn a_message_that_is_closed_gives_the_focus_to_the_control_that_failed() {
     let mut trial = Trial::example("");
-    trial.without_access(|trial| trial.press(field(EDGE), Named::ArrowDown));
+    // Not the first control, which the focus would go to anyway.
+    trial.without_access(|trial| {
+        trial.write(LAUNCHER, "wofi");
+        trial.window.key(Named::Enter);
+    });
     let short = "Not saved. The top of the page says why.";
     assert!(trial.shows(short));
     // The button that closes the message is before the first control.
+    trial.focus(field(EDGE));
     trial.window.shift_tab();
     trial.redraw();
     assert_eq!(
@@ -938,7 +943,7 @@ fn a_message_that_is_closed_gives_the_focus_to_the_control_that_failed() {
     });
     assert!(message.is_err());
     drop(ui);
-    trial.assert_focus_in(&field(EDGE));
+    trial.assert_focus_in(&field(LAUNCHER));
 }
 
 #[test]
@@ -1071,7 +1076,8 @@ fn every_control_is_a_stop_that_shows_its_focus_and_comes_into_view() {
         trial.tab();
     }
     let mut stops = 0;
-    loop {
+    // Far more than the page has, so that a focus that goes round ends the test.
+    while stops < 100 {
         let before = trial.whole_page();
         trial.tab();
         let Shown { view, control, .. } = trial.window.shown();
@@ -1175,4 +1181,52 @@ fn the_largest_page_file_does_not_freeze_the_window() {
         println!("again: {:?}", start.elapsed());
         assert!(start.elapsed() < LIMIT);
     }
+}
+
+/// A page that is much taller than the window, whose last control is `last`.
+fn tall(title: &str, table: &str, last: &str) -> String {
+    let mut page = format!("schema = 1\ntitle = \"{title}\"\ntable = \"{table}\"\n[[section]]\n");
+    for key in 0..12 {
+        page.push_str(&format!(
+            "[[section.control]]\nkey = \"k{key}\"\nlabel = \"Setting {key}\"\ntype = \"text\"\n"
+        ));
+    }
+    page.push_str(&format!(
+        "[[section.control]]\nkey = \"last\"\nlabel = \"The last one\"\n{last}\n"
+    ));
+    page
+}
+
+#[test]
+fn a_save_that_fails_on_a_page_that_was_left_does_not_scroll_the_open_page() {
+    let first = tall("First", "one", "type = \"toggle\"\ndefault = false");
+    let second = tall("Second", "two", "type = \"toggle\"\ndefault = false");
+    let mut trial = Trial::new(
+        &[
+            (&format!("{SYSTEM}/a.toml"), &first),
+            (&format!("{SYSTEM}/b.toml"), &second),
+        ],
+        "[one]\nlast = true\n[two]\nlast = \"yes\"\n",
+    );
+    trial.open(1);
+    let mut ui = trial.ui();
+    ui.click("Reset").expect("the toggle can be reset");
+    let sent: Vec<_> = ui.into_messages().collect();
+    let mut save = None;
+    trial.without_access(|trial| {
+        // The save runs now, and its answer waits until the other page is open.
+        save = Some(
+            sent.into_iter()
+                .map(|message| trial.window.app.update(message))
+                .collect::<Vec<_>>(),
+        );
+    });
+    trial.open(2);
+    trial.redraw();
+    let top = trial.window.shown().offset;
+    for task in save.expect("the change was made") {
+        trial.window.run(task);
+    }
+    trial.redraw();
+    assert_eq!(trial.window.shown().offset, top);
 }

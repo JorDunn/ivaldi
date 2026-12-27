@@ -12,9 +12,7 @@ use midgard::widget::{self, SettingsRow, text};
 use midgard::{Chrome, Icon, Theme, style};
 use toml::Value;
 
-use super::{
-    DOWN, Field, Form, ListEntry, Message, UP, button_id, control_id, note_id, row_id, unset,
-};
+use super::{DOWN, Field, Form, ListEntry, Message, UP, button_id, note_id, row_id, unset};
 use crate::focus::{on_leave, on_vanish};
 use crate::notice;
 
@@ -119,7 +117,7 @@ fn control<'a>(
         && matches!(field.reading, Reading::Fits(_));
     let line = row![
         reset(theme, index, resets),
-        container(input).id(control_id(index)),
+        container(input).id(field.id.clone()),
     ]
     .spacing(theme.sizes.gap_tight)
     .align_y(Center);
@@ -137,7 +135,7 @@ fn control<'a>(
             reset(theme, index, misfit)
         ];
         let line = line.spacing(theme.sizes.pill_gap).align_y(Center);
-        container(line).padding(bottom).id(note_id(index))
+        container(line).padding(bottom).id(note_id(&field.id))
     });
     // The note is last, so that it moves no other widget to another place.
     let whole = column![widget::settings_row(theme, CHROME, words, line)]
@@ -307,7 +305,7 @@ fn list<'a>(theme: &'a Theme, index: usize, field: &'a Field) -> Element<'a, Mes
             .push((!known).then(|| text::secondary(theme, CHROME, "Not one of the choices")));
         let shift = |button, kind, up, can: bool| {
             let message = can.then_some(Message::Move(index, at, up));
-            container(icon(theme, kind, message)).id(button_id(index, at, button))
+            container(icon(theme, kind, message)).id(button_id(&field.id, at, button))
         };
         let line = row![
             words,
@@ -315,7 +313,7 @@ fn list<'a>(theme: &'a Theme, index: usize, field: &'a Field) -> Element<'a, Mes
             shift(DOWN, Icon::ArrowDown, false, at + 1 < count),
             icon(theme, Icon::X, Some(Message::Remove(index, at))),
         ];
-        rows = rows.push(entry(theme, line, row_id(index, at)));
+        rows = rows.push(entry(theme, line, row_id(&field.id, at)));
     }
     if let Kind::List { choices, .. } = &field.control.kind {
         for (after, &choice) in field.others.iter().enumerate() {
@@ -324,7 +322,7 @@ fn list<'a>(theme: &'a Theme, index: usize, field: &'a Field) -> Element<'a, Mes
                 wrapped(text::secondary(theme, CHROME, label)),
                 icon(theme, Icon::Plus, Some(Message::Add(index, choice))),
             ];
-            rows = rows.push(entry(theme, line, row_id(index, count + after)));
+            rows = rows.push(entry(theme, line, row_id(&field.id, count + after)));
         }
     }
     rows.into()

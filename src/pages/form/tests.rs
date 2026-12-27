@@ -22,7 +22,7 @@ fn open(page: &str, config: &str) -> (TempDir, Store, Form) {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("config.toml"), config).unwrap();
     let store = Store::in_dir(dir.path());
-    let mut form = Form::new(&store, page::parse(page.as_bytes()).unwrap());
+    let mut form = Form::new(&store, page::parse(page.as_bytes()).unwrap(), 0);
     for recipe in into_recipes(form.subscription()) {
         let mut events = recipe.stream(stream::pending().boxed());
         let first = block_on(events.next()).unwrap();

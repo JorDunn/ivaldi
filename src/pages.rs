@@ -82,7 +82,8 @@ pub fn from_files(store: &Store) -> Task<Late> {
 fn file_pages(store: &Store, found: &Found) -> Vec<Entry> {
     let pages = found.pages.iter();
     let mut entries: Vec<_> = pages
-        .map(|page| entry(form::Form::new(store, page.clone())))
+        .enumerate()
+        .map(|(place, page)| entry(form::Form::new(store, page.clone(), place)))
         .collect();
     if !found.broken.is_empty() {
         entries.push(entry(broken::BrokenFiles::new(&found.broken)));
