@@ -170,7 +170,9 @@ pub enum Source {
 
 /// The user's own themes folder.
 pub(super) fn own_folder(env: &Env) -> Option<PathBuf> {
-    env.config_dir().map(|dir| dir.join("themes"))
+    // Without a config folder the first theme folder is a data folder.
+    env.config_dir()?;
+    env.theme_dirs().into_iter().next()
 }
 
 pub(super) fn source_of(env: &Env, catalog: &Catalog, id: &str) -> Source {
@@ -356,4 +358,14 @@ where
         super::report(&error);
     }
     changes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_a_config_folder_no_theme_folder_is_the_users_own() {
+        assert_eq!(own_folder(&Env::default()), None);
+    }
 }

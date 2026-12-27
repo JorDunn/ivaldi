@@ -5,6 +5,7 @@ use std::process::Command;
 use std::{env, thread};
 
 use iced::advanced::widget::operation::{TextInput, focusable, text_input};
+use ivaldi::store::Source;
 use midgard::theme::{Catalog, ResolveOptions};
 
 use super::*;
@@ -525,12 +526,15 @@ fn a_change_of_the_theme_file_from_outside_shows_in_the_section() {
 fn a_theme_that_cannot_be_used_is_not_offered_for_a_copy() {
     for chosen in ["broken", "gone"] {
         let choice = choose(chosen);
-        let open = Open::new(&[
+        let mut open = Open::new(&[
             ("themes/broken.toml", "schema = [\n"),
             ("theme.toml", &choice),
         ]);
-        assert!(!open.shows(MAKE) && !open.shows(SAVE));
-        assert_eq!(field(&open), None);
+        assert!(!open.shows(SAVE));
+        assert_eq!(open.click(MAKE), 0);
+        retype(&mut open, "Typed");
+        assert_eq!(open.click(MAKE), 0);
+        assert_eq!(field(&open), Some("Name".to_owned()), "the placeholder");
         assert!(open.shows(
             "The chosen theme cannot be used, so it cannot be copied or changed. Choose \
              another one."
@@ -567,9 +571,12 @@ fn the_name_and_the_button_work_from_the_keyboard() {
     for key in [Named::Enter, Named::Space] {
         assert_eq!(open.press(6, key).len(), 1);
     }
-    // And a disabled button is no stop.
+    // With nothing to save the button stays a stop, and saves nothing.
     retype(&mut open, "");
-    assert!(open.press(6, Named::Enter).is_empty());
+    for message in open.press(6, Named::Enter) {
+        open.update(message);
+    }
+    assert!(!open.page.editor.saving());
 }
 
 #[test]
@@ -587,4 +594,369 @@ fn the_field_for_the_name_has_room_in_the_narrowest_window() {
     assert!(field.width > width / 2.0, "{field:?} in {width}");
     assert!(button.y > field.y + field.height, "{button:?} {field:?}");
     assert!(button.x + button.width <= width, "{button:?} is cut off");
+}
+
+/// The window's widget state from one look at the page to the next, so that a test sees
+/// where the keyboard focus is after the page has changed.
+struct Keyboard {
+    renderer: iced::Renderer,
+    cache: Cache,
+}
+
+impl Keyboard {
+    fn new() -> Self {
+        Self {
+            renderer: software(),
+            cache: Cache::default(),
+        }
+    }
+
+    fn with<T>(
+        &mut self,
+        open: &Open,
+        look: impl FnOnce(
+            &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>,
+            &mut iced::Renderer,
+        ) -> T,
+    ) -> T {
+        let theme = Theme::classic(Mode::Dark);
+        let cache = std::mem::take(&mut self.cache);
+        let mut ui = UserInterface::build(open.page.view(&theme), ROOM, cache, &mut self.renderer);
+        let found = look(&mut ui, &mut self.renderer);
+        self.cache = ui.into_cache();
+        found
+    }
+
+    /// Presses Tab `stops` times.
+    fn tab(&mut self, open: &Open, stops: usize) {
+        self.with(open, |ui, renderer| focus(ui, renderer, stops));
+    }
+
+    fn shift_tab(&mut self, open: &Open) {
+        self.with(open, |ui, renderer| {
+            let back = focusable::focus_previous::<()>();
+            run(ui, renderer, Box::new(back));
+        });
+    }
+
+    /// Where the control with the focus is.
+    #[track_caller]
+    fn focused(&mut self, open: &Open) -> Rectangle {
+        let found = self.with(open, |ui, renderer| {
+            let mut find = Focused(None);
+            ui.operate(renderer, &mut find);
+            find.0
+        });
+        found.expect("no control has the focus")
+    }
+
+    /// Presses `key`, and gives the messages of that to the page. What they do to the
+    /// widgets is done at once; a save answers when the test waits for it.
+    #[track_caller]
+    fn press(&mut self, open: &mut Open, key: Named) {
+        let events: Vec<_> = simulator::tap_key(key, None).collect();
+        let messages = self.with(open, |ui, renderer| {
+            let mut messages = Vec::new();
+            let _ = ui.update(
+                &events,
+                mouse::Cursor::Unavailable,
+                renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            messages
+        });
+        assert!(!messages.is_empty(), "the key did nothing");
+        for message in messages {
+            if matches!(message, Message::Dismiss) {
+                // One action at a time: the stream waits for each operation to be done.
+                let task = open.page.update(message);
+                let Some(mut actions) = task::into_stream(task) else {
+                    continue;
+                };
+                while let Some(action) = block_on(actions.next()) {
+                    if let Action::Widget(operation) = action {
+                        self.with(open, |ui, renderer| run(ui, renderer, operation));
+                    }
+                }
+            } else {
+                open.update(message);
+            }
+        }
+    }
+
+    /// Whether the focus is on the button that reads `label`.
+    #[track_caller]
+    fn assert_on(&mut self, open: &Open, label: &str) {
+        let control = self.focused(open);
+        let theme = Theme::classic(Mode::Dark);
+        let label_at = open.place(&theme, ROOM, label);
+        assert!(
+            control.contains(label_at.center()),
+            "the focus at {control:?} is not on {label} at {label_at:?}"
+        );
+    }
+
+    #[track_caller]
+    fn assert_on_field(&mut self, open: &Open) {
+        let control = self.focused(open);
+        let theme = Theme::classic(Mode::Dark);
+        let view = open.page.view(&theme);
+        let mut ui = simulator::Simulator::with_size(iced::Settings::default(), ROOM, view);
+        let field = ui.find(Id::new(FIELD)).unwrap().bounds();
+        assert_eq!(control, field, "the focus is not on the field");
+    }
+}
+
+fn run(
+    ui: &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>,
+    renderer: &iced::Renderer,
+    operation: Box<dyn Operation>,
+) {
+    let mut next = Some(operation);
+    while let Some(mut operation) = next.take() {
+        ui.operate(renderer, operation.as_mut());
+        if let Outcome::Chain(chained) = operation.finish() {
+            next = Some(chained);
+        }
+    }
+}
+
+fn wait(open: &mut Open) {
+    assert!(open.store.finish(LIMIT));
+    open.until("saved", |page| !page.editor.saving());
+}
+
+#[test]
+fn the_focus_stays_on_the_button_while_and_after_a_copy_is_made() {
+    isolated(|dir| {
+        for key in [Named::Enter, Named::Space] {
+            let mut open = at(dir, &[("theme.toml", "theme = \"index\"\n")]);
+            let mut keys = Keyboard::new();
+            let themes = open.page.themes.value().unwrap().len();
+            // The mode, the motion, the themes and the field are before it.
+            keys.tab(&open, themes + 4);
+            keys.assert_on(&open, MAKE);
+            keys.press(&mut open, key);
+            keys.assert_on(&open, MAKE);
+            wait(&mut open);
+            keys.assert_on(&open, SAVE);
+            keys.shift_tab(&open);
+            keys.assert_on_field(&open);
+            keys.tab(&open, 1);
+            keys.assert_on(&open, SAVE);
+        }
+    });
+}
+
+#[test]
+fn the_focus_stays_in_the_field_while_and_after_enter_saves() {
+    isolated(|dir| {
+        let mut open = at(dir, &[("theme.toml", "theme = \"index\"\n")]);
+        let mut keys = Keyboard::new();
+        keys.tab(&open, 5);
+        keys.assert_on_field(&open);
+        for (during, after) in [(MAKE, SAVE), (SAVE, SAVE)] {
+            if during == SAVE {
+                retype(&mut open, "Evening");
+            }
+            keys.press(&mut open, Named::Enter);
+            keys.assert_on_field(&open);
+            wait(&mut open);
+            keys.assert_on_field(&open);
+            keys.tab(&open, 1);
+            keys.assert_on(&open, after);
+            keys.shift_tab(&open);
+        }
+    });
+}
+
+#[test]
+fn the_focus_stays_on_the_button_after_a_rename_and_one_that_fails() {
+    isolated(|dir| {
+        let choice = choose("mine");
+        for mode in [0o600, 0o400] {
+            let file = dir.join("themes/mine.toml");
+            fs::create_dir_all(dir.join("themes")).unwrap();
+            let _ = fs::remove_file(&file);
+            fs::write(&file, MINE).unwrap();
+            fs::set_permissions(&file, Permissions::from_mode(mode)).unwrap();
+            let mut open = at(dir, &[("theme.toml", &choice)]);
+            retype(&mut open, "Evening");
+            let mut keys = Keyboard::new();
+            keys.tab(&open, 7);
+            keys.assert_on(&open, SAVE);
+            keys.press(&mut open, Named::Enter);
+            keys.assert_on(&open, SAVE);
+            wait(&mut open);
+            assert_eq!(open.page.themes.error().is_some(), mode == 0o400);
+            keys.assert_on(&open, SAVE);
+            keys.shift_tab(&open);
+            keys.assert_on_field(&open);
+        }
+    });
+}
+
+#[test]
+fn closing_the_message_puts_the_focus_on_the_first_control_under_it() {
+    let choice = choose("index");
+    let mut open = Open::new(&[("theme.toml", &choice)]);
+    let file = open.dir.path().join("theme.toml");
+    fs::set_permissions(&file, Permissions::from_mode(0o400)).unwrap();
+    assert_eq!(open.click("Dark"), 1);
+    open.until_saved(|page| page.selection.error().is_some());
+    let mut keys = Keyboard::new();
+    // The button that closes the message is the first stop.
+    keys.tab(&open, 1);
+    keys.press(&mut open, Named::Enter);
+    assert!(open.page.selection.error().is_none());
+    let on_mode = keys.focused(&open);
+    assert_eq!(on_mode, open.stop(1), "not on the mode");
+    keys.tab(&open, 1);
+    assert_eq!(keys.focused(&open), open.stop(2), "not on the motion");
+}
+
+#[test]
+fn a_chosen_theme_that_breaks_from_outside_leaves_the_focus_where_it_was() {
+    for stops in [6, 7] {
+        let choice = choose("mine");
+        let mut open = Open::new(&[("themes/mine.toml", MINE), ("theme.toml", &choice)]);
+        retype(&mut open, "Evening");
+        let mut keys = Keyboard::new();
+        keys.tab(&open, stops);
+        keys.focused(&open);
+        fs::write(open.dir.path().join("themes/mine.toml"), "schema = [\n").unwrap();
+        open.until("broken", |page| {
+            let themes = page.themes.value().unwrap();
+            themes.iter().any(|theme| theme.looks.is_err())
+        });
+        if stops == 6 {
+            keys.assert_on_field(&open);
+            keys.tab(&open, 1);
+            keys.assert_on(&open, MAKE);
+        } else {
+            keys.assert_on(&open, MAKE);
+            keys.shift_tab(&open);
+            keys.assert_on_field(&open);
+        }
+    }
+}
+
+#[test]
+fn the_focus_survives_the_text_that_asks_for_a_name_and_a_link_from_outside() {
+    let choice = choose("mine");
+    let mut open = Open::new(&[("themes/mine.toml", MINE), ("theme.toml", &choice)]);
+    let mut keys = Keyboard::new();
+    keys.tab(&open, 7);
+    keys.assert_on(&open, SAVE);
+    retype(&mut open, "");
+    assert!(open.shows("Give the theme a name."));
+    keys.assert_on(&open, SAVE);
+
+    let themes = open.dir.path().join("themes");
+    let elsewhere = open.dir.path().join("elsewhere.toml");
+    fs::rename(themes.join("mine.toml"), &elsewhere).unwrap();
+    symlink(&elsewhere, themes.join("mine.toml")).unwrap();
+    open.until("a link", |page| {
+        let themes = page.themes.value().unwrap();
+        themes.iter().any(|theme| theme.source == Source::Linked)
+    });
+    keys.assert_on(&open, MAKE);
+}
+
+#[test]
+fn the_note_is_about_the_copy_whatever_is_chosen_while_it_is_made() {
+    isolated(|dir| {
+        let note = "Your copy of Warm is built on Index and holds the changes of Warm, so \
+                    it looks the same. Later changes to Warm will not reach it.";
+        let theme = warm();
+        let choice = choose("warm");
+        let files = [(WARM_FILE, theme.as_str()), ("theme.toml", &choice)];
+
+        // Another mode does not drop the note.
+        let mut open = at(dir, &files);
+        assert_eq!(open.click(MAKE), 1);
+        assert_eq!(open.click("Dark"), 1);
+        wait(&mut open);
+        // The answer about the mode may come after that of the copy.
+        open.until("the copy is chosen", |page| {
+            page.selection.value().unwrap().theme == "my-warm"
+        });
+        assert!(open.shows(note));
+
+        // Another theme does not get it, and the copy keeps it.
+        let _ = fs::remove_file(dir.join("themes/my-warm.toml"));
+        let mut open = at(dir, &files);
+        assert_eq!(open.click(MAKE), 1);
+        assert_eq!(open.click("Classic"), 1);
+        wait(&mut open);
+        assert_eq!(open.choice().theme, "classic");
+        assert!(!open.shows(note));
+        open.click("My Warm");
+        wait(&mut open);
+        assert!(open.shows(note));
+    });
+}
+
+#[test]
+fn text_typed_while_a_name_is_saved_is_kept() {
+    isolated(|dir| {
+        // While a copy is made, and then while its name is saved.
+        let mut open = at(dir, &[]);
+        assert_eq!(open.click(MAKE), 1);
+        // Another mode too, whose answer may come last.
+        assert_eq!(open.click("Dark"), 1);
+        retype(&mut open, "My Index at night");
+        wait(&mut open);
+        open.until("the copy is chosen", |page| {
+            page.selection.value().unwrap().theme == "my-index"
+        });
+        assert_eq!(field(&open), Some("My Index at night".to_owned()));
+
+        retype(&mut open, "Evening");
+        assert_eq!(open.click(SAVE), 1);
+        retype(&mut open, "Evening sky");
+        wait(&mut open);
+        assert!(user_theme(&open, "my-index").contains("name = \"Evening\""));
+        assert_eq!(field(&open), Some("Evening sky".to_owned()));
+
+        // Back to the name that the file still has, while another is saved.
+        retype(&mut open, "Dawn");
+        assert_eq!(open.click(SAVE), 1);
+        retype(&mut open, "Evening");
+        wait(&mut open);
+        assert_eq!(field(&open), Some("Evening".to_owned()));
+    });
+}
+
+/// Renames `mine` as another program would, and waits for the page to see it.
+fn rename_outside(open: &mut Open, name: &str) {
+    let file = open.dir.path().join("themes/mine.toml");
+    fs::write(file, MINE.replace("My theme", name)).unwrap();
+    open.until(name, |page| {
+        let themes = page.themes.value().unwrap();
+        themes.iter().any(|theme| {
+            let looks = theme.looks.as_ref();
+            looks.is_ok_and(|looks| looks.in_mode(Mode::Dark).name == name)
+        })
+    });
+}
+
+#[test]
+fn a_field_that_says_what_the_file_says_follows_a_rename_from_outside() {
+    let choice = choose("mine");
+    let mut open = Open::new(&[("themes/mine.toml", MINE), ("theme.toml", &choice)]);
+    // Typed and undone.
+    retype(&mut open, "My themes");
+    retype(&mut open, "My theme");
+    rename_outside(&mut open, "From outside");
+    assert_eq!(field(&open), Some("From outside".to_owned()));
+    assert_eq!(open.click(SAVE), 0);
+
+    // The file comes to say what was typed.
+    retype(&mut open, "Agreed");
+    rename_outside(&mut open, "Agreed");
+    rename_outside(&mut open, "Later");
+    assert_eq!(field(&open), Some("Later".to_owned()));
+    assert_eq!(open.click(SAVE), 0);
 }

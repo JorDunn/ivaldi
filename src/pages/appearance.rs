@@ -3,10 +3,12 @@
 
 mod editor;
 
+use iced::advanced::widget::operation::Focusable;
+use iced::advanced::widget::{Id, Operation, operate};
 use iced::keyboard::key::Named;
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, column, container, row};
-use iced::{Center, Element, Fill, Subscription, Task};
+use iced::{Center, Element, Fill, Rectangle, Subscription, Task};
 use ivaldi::store::{Choice, Event, Followed, Installed, Store, Themes};
 use midgard::convert::ColorExt;
 use midgard::style::container::{DashState, Indicator};
@@ -20,6 +22,9 @@ use crate::focus::focusable;
 use crate::notice;
 
 const CHROME: Chrome = Chrome::Window;
+
+/// The id of the part of the page with the mode and the motion.
+const LOOK: &str = "appearance-look";
 
 /// Marks the chosen theme when it cannot be used. A theme that can is marked by its fill.
 const CHOSEN: &str = "Chosen theme, which cannot be used";
@@ -104,10 +109,12 @@ impl Page for Appearance {
         let save = match message {
             Message::Selection(event) => {
                 self.selection.update(event);
+                self.editor.settle(&self.selection, &self.themes);
                 return Task::none();
             }
             Message::Themes(event) => {
                 self.themes.update(event);
+                self.editor.settle(&self.selection, &self.themes);
                 return Task::none();
             }
             Message::Editor(message) => {
@@ -122,6 +129,10 @@ impl Page for Appearance {
                     self.selection.dismiss();
                 } else {
                     self.themes.dismiss();
+                }
+                // The message is gone with the button that had the focus.
+                if self.selection.error().or(self.themes.error()).is_none() {
+                    return operate(FocusFirst::new(LOOK)).discard();
                 }
                 return Task::none();
             }
@@ -156,7 +167,7 @@ impl Page for Appearance {
                     let section = self.editor.view(theme, &chosen.theme, installed);
                     section.map(Message::Editor)
                 });
-                column![look(theme, chosen), themes]
+                column![container(look(theme, chosen)).id(LOOK), themes]
                     .push(editor)
                     .spacing(theme.sizes.island_gap)
                     .into()
@@ -187,6 +198,48 @@ impl Appearance {
             list = list.push(unusable(theme, chosen, reason, true));
         }
         list.into()
+    }
+}
+
+/// Gives the focus to the first control in the container with the id `target`.
+struct FocusFirst {
+    target: Id,
+    /// The container that was just met is the target, so its content comes next.
+    entering: bool,
+    inside: bool,
+    given: bool,
+}
+
+impl FocusFirst {
+    fn new(target: &'static str) -> Self {
+        Self {
+            target: target.into(),
+            entering: false,
+            inside: false,
+            given: false,
+        }
+    }
+}
+
+impl Operation for FocusFirst {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        let outer = self.inside;
+        self.inside |= std::mem::take(&mut self.entering);
+        operate(self);
+        self.inside = outer;
+    }
+
+    fn container(&mut self, id: Option<&Id>, _bounds: Rectangle) {
+        self.entering = id == Some(&self.target);
+    }
+
+    fn focusable(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Focusable) {
+        if self.inside && !self.given {
+            self.given = true;
+            state.focus();
+        } else {
+            state.unfocus();
+        }
     }
 }
 

@@ -19,10 +19,18 @@ const PLAIN_ID: &str = "my-theme";
 /// How many ids are tried for one name.
 const TRIES: u32 = 1000;
 
+/// The id of the new theme, and the news for the themes and for the choice.
+type Created = (
+    Option<String>,
+    Event<Vec<Installed>>,
+    Event<midgard::theme::Selection>,
+);
+
 impl Followed<Themes> {
     /// Makes a theme of the user's own that looks as the theme `picked` does, under
     /// `name`, and chooses it. The page must return the task from its `update`, and give
-    /// the two events to these two.
+    /// the two events to these two. The id is that of the new theme, or `None` when no file
+    /// was written.
     ///
     /// A theme cannot extend one that extends another. So for such a `picked` the new
     /// theme extends the same one as `picked` does, and holds what `picked` changes.
@@ -34,7 +42,7 @@ impl Followed<Themes> {
         choice: &mut Followed<Choice>,
         picked: String,
         name: String,
-    ) -> Task<(Event<Vec<Installed>>, Event<midgard::theme::Selection>)> {
+    ) -> Task<Created> {
         self.begin();
         choice.begin();
         let color_scheme = choice.store.color_scheme.clone();
@@ -46,14 +54,15 @@ impl Followed<Themes> {
                 Err(error) => (Err(error), None),
             };
             let themes = worker.save(&themes, |_| made);
-            let chosen = worker.save(&chosen, |files| match id {
+            let new = id.clone();
+            let chosen = worker.save(&chosen, |files| match new {
                 Some(id) => save_choice(files, &color_scheme, |choice| choice.theme = id)
                     .map_err(Error::Unselected),
                 None => Ok(()),
             });
-            (themes, chosen)
+            (id, themes, chosen)
         });
-        Task::future(async move { answer.await.unwrap_or_else(|_| (lost(), lost())) })
+        Task::future(async move { answer.await.unwrap_or_else(|_| (None, lost(), lost())) })
     }
 
     /// Gives the user's own theme `id` the name `name`. The page must return the task from

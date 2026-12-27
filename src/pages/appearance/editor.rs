@@ -12,9 +12,12 @@
 //! changed. They save through a method of `Followed<Themes>` beside
 //! [`Followed::rename`], so that their saves keep their order with the others and a failed
 //! one shows at the top of the page.
+//!
+//! iced knows the control with the focus by its place. So the section has its controls and
+//! texts in the same places in every state: see [`Editor::view`].
 
 use iced::widget::text::{LineHeight, Wrapping};
-use iced::widget::{Column, column, text_input};
+use iced::widget::{Column, Space, column, text_input};
 use iced::{Element, Fill, Task};
 use ivaldi::store::{Choice, Event, Followed, Installed, Source, Themes};
 use midgard::convert::ui_font;
@@ -33,8 +36,8 @@ const FIELD: &str = "theme-name";
 pub struct Editor {
     /// What the user typed in the field, and the id of the theme it was typed for.
     draft: Option<(String, String)>,
-    /// The id of the theme that a save is running for.
-    saving: Option<String>,
+    /// The id of the theme that a save is running for, and the name that it saves.
+    saving: Option<(String, String)>,
     /// What to say about a copy that is not built on the theme it was made from.
     made: Option<Made>,
 }
@@ -50,7 +53,8 @@ pub enum Message {
     Typed(String),
     /// Enter in the field, or the button.
     Submit,
-    Created(Event<Vec<Installed>>, Event<Selection>),
+    /// The id is that of the copy, if its file was written.
+    Created(Option<String>, Event<Vec<Installed>>, Event<Selection>),
     Renamed(Event<Vec<Installed>>),
 }
 
@@ -119,6 +123,22 @@ impl Editor {
         (!name.is_empty() && !same && !self.saving()).then(|| name.to_owned())
     }
 
+    /// Forgets what was typed once it says what the file says, so that the field follows
+    /// the file again. Not while a save runs: the file is about to say something else.
+    pub fn settle(&mut self, selection: &Followed<Choice>, themes: &Followed<Themes>) {
+        if self.saving() {
+            return;
+        }
+        let Some((id, text)) = &self.draft else {
+            return;
+        };
+        let chosen = selection.value().map(|chosen| &chosen.theme);
+        let target = themes.value().and_then(|themes| target(themes, id));
+        if chosen == Some(id) && target.is_some_and(|target| target.suggestion() == *text) {
+            self.draft = None;
+        }
+    }
+
     pub fn update(
         &mut self,
         message: Message,
@@ -132,32 +152,46 @@ impl Editor {
                 }
             }
             Message::Submit => return self.submit(selection, themes),
-            Message::Created(new, choice) => {
+            Message::Created(copy, new, choice) => {
                 themes.update(new);
                 selection.update(choice);
-                let from = self.saving.take();
-                let chosen = selection.value().map(|chosen| chosen.theme.clone());
-                // The copy was made and chosen.
-                if chosen != from && themes.error().is_none() && selection.error().is_none() {
-                    self.draft = None;
-                    if let Some(made) = &mut self.made {
-                        made.id = chosen.unwrap_or_default();
+                let saved = self.saving.take();
+                match (copy, saved) {
+                    (Some(copy), Some((picked, name))) => {
+                        if let Some(made) = &mut self.made {
+                            made.id.clone_from(&copy);
+                        }
+                        // Still `picked` while the save of another part of the choice,
+                        // such as the mode, has not answered.
+                        let moved = selection.error().is_none()
+                            && selection.value().is_some_and(|chosen| {
+                                chosen.theme == copy || chosen.theme == picked
+                            });
+                        self.take_saved(&picked, &name, moved, &copy);
                     }
-                } else {
-                    self.made = None;
+                    _ => self.made = None,
                 }
             }
             Message::Renamed(new) => {
                 themes.update(new);
-                // The field shows what the file says, unless the user went on to type
-                // for another theme.
-                let renamed = self.saving.take();
-                if self.draft.as_ref().map(|(id, _)| id) == renamed.as_ref() {
-                    self.draft = None;
+                if let Some((id, name)) = self.saving.take() {
+                    self.take_saved(&id, &name, false, &id);
                 }
             }
         }
+        self.settle(selection, themes);
         Task::none()
+    }
+
+    /// The save of `name` for the theme `id` has ended. The field then shows what the file
+    /// says. What the user typed since is kept, and goes with them to a `copy` that is now
+    /// chosen.
+    fn take_saved(&mut self, id: &str, name: &str, moved: bool, copy: &str) {
+        match &mut self.draft {
+            Some((of, text)) if of == id && text.trim() == name => self.draft = None,
+            Some((of, _)) if of == id && moved => copy.clone_into(of),
+            _ => {}
+        }
     }
 
     fn submit(
@@ -176,7 +210,7 @@ impl Editor {
         };
         match target {
             Target::Own { .. } => {
-                self.saving = Some(chosen.clone());
+                self.saving = Some((chosen.clone(), name.clone()));
                 themes.rename(chosen, name).map(Message::Renamed)
             }
             Target::Copy {
@@ -190,59 +224,34 @@ impl Editor {
                          reach it."
                     ),
                 });
-                self.saving = Some(chosen.clone());
+                self.saving = Some((chosen.clone(), name.clone()));
                 themes
                     .create(selection, chosen, name)
-                    .map(|(themes, choice)| Message::Created(themes, choice))
+                    .map(|(copy, themes, choice)| Message::Created(copy, themes, choice))
             }
         }
     }
 
+    /// The section has the same controls in the same places whatever the theme is and
+    /// whatever runs: iced knows the control with the focus by its place, so one that came
+    /// or went would take the focus with it. Text that is not always there is a space when
+    /// it is not, and a button with nothing to do is still a stop.
     pub fn view<'a>(
         &'a self,
         theme: &'a Theme,
         chosen: &str,
         themes: &'a [Installed],
     ) -> Element<'a, Message> {
-        let section = column![widget::section_heading(theme, CHROME, None, "Your theme")]
-            .spacing(theme.sizes.pill_gap);
-        let Some(target) = target(themes, chosen) else {
-            let why = "The chosen theme cannot be used, so it cannot be copied or changed. \
-                       Choose another one.";
-            return section.push(words(theme, why.to_owned())).into();
-        };
-        let (button, explanation) = match &target {
-            Target::Own { .. } => (
-                "Save name",
-                "This is your own theme. A new name is saved with Enter or with the button."
-                    .to_owned(),
-            ),
-            Target::Copy { name, base, linked } => {
-                let mut says = if *linked {
-                    format!(
-                        "{name} is a link to a file outside your themes folder, so it is not \
-                         changed here. "
-                    )
-                } else {
-                    String::new()
-                };
-                says.push_str(&match base {
-                    Some(base) => format!(
-                        "{name} is built on {base}, and a theme cannot be built on it. Your \
-                         copy is built on {base} too, with the changes of {name}, so it looks \
-                         the same. Later changes to {name} will not reach it."
-                    ),
-                    None => format!(
-                        "Makes a theme of your own that starts as {name}, and uses it. \
-                         Nothing looks different."
-                    ),
-                });
-                ("Make my copy", says)
-            }
-        };
-        let text = self.text(chosen, &target);
-        let empty = text.trim().is_empty();
-        let ready = self.name(chosen, &target).is_some();
+        let target = target(themes, chosen);
+        let (button, explanation) = explain(target.as_ref());
+        let text = target
+            .as_ref()
+            .map(|target| self.text(chosen, target))
+            .unwrap_or_default();
+        let empty = target.is_some() && text.trim().is_empty();
+        let ready = target
+            .as_ref()
+            .is_some_and(|target| self.name(chosen, target).is_some());
         let press = widget::pill_button(
             theme,
             CHROME,
@@ -250,11 +259,6 @@ impl Editor {
             ready.then_some(Message::Submit),
             false,
         );
-        let press: Element<'a, Message> = if ready {
-            focusable(theme, CHROME, Message::Submit, press)
-        } else {
-            press
-        };
         let made = self.made.as_ref().filter(|made| made.id == chosen);
         let label = text::role(
             theme,
@@ -263,18 +267,62 @@ impl Editor {
             TextTier::Primary,
             "Name",
         );
-        let rows: Column<'a, Message> = section
-            .push(label)
+        let section: Column<'a, Message> = column![
+            widget::section_heading(theme, CHROME, None, "Your theme"),
+            label,
             // Not a settings row: that gives a control half of its width, which is too
             // little to read a name in. The button is under the field for the same reason.
-            .push(field(theme, &text))
-            // The notes come after the field: iced knows it by its place.
-            .push(empty.then(|| words(theme, "Give the theme a name.".to_owned())))
-            .push(press)
-            .push(words(theme, explanation))
-            .push(made.map(|made| words(theme, made.note.clone())));
-        rows.into()
+            field(theme, &text),
+            focusable(theme, CHROME, Message::Submit, press),
+            or_space(empty.then(|| words(theme, "Give the theme a name.".to_owned()))),
+            words(theme, explanation),
+            or_space(made.map(|made| words(theme, made.note.clone()))),
+        ];
+        section.spacing(theme.sizes.pill_gap).into()
     }
+}
+
+/// The label of the button, and what the section says about the chosen theme.
+fn explain(target: Option<&Target>) -> (&'static str, String) {
+    match target {
+        None => (
+            "Make my copy",
+            "The chosen theme cannot be used, so it cannot be copied or changed. Choose \
+             another one."
+                .to_owned(),
+        ),
+        Some(Target::Own { .. }) => (
+            "Save name",
+            "This is your own theme. A new name is saved with Enter or with the button.".to_owned(),
+        ),
+        Some(Target::Copy { name, base, linked }) => {
+            let mut says = if *linked {
+                format!(
+                    "{name} is a link to a file outside your themes folder, so it is not \
+                     changed here. "
+                )
+            } else {
+                String::new()
+            };
+            says.push_str(&match base {
+                Some(base) => format!(
+                    "{name} is built on {base}, and a theme cannot be built on it. Your copy \
+                     is built on {base} too, with the changes of {name}, so it looks the \
+                     same. Later changes to {name} will not reach it."
+                ),
+                None => format!(
+                    "Makes a theme of your own that starts as {name}, and uses it. Nothing \
+                     looks different."
+                ),
+            });
+            ("Make my copy", says)
+        }
+    }
+}
+
+/// The text, or else a space that keeps its place in the section.
+fn or_space<'a>(text: Option<iced::widget::Text<'a>>) -> Element<'a, Message> {
+    text.map_or_else(|| Space::new().into(), Element::from)
 }
 
 fn words<'a>(theme: &Theme, says: String) -> iced::widget::Text<'a> {
