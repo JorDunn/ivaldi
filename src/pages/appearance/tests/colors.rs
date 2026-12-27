@@ -415,60 +415,105 @@ fn a_reset_drops_the_change_that_waited() {
 }
 
 #[test]
-fn a_color_that_is_back_to_what_it_was_leaves_the_file_as_it_was() {
+fn a_color_that_goes_back_before_it_is_saved_leaves_the_file_as_it_was() {
     isolated(|dir| {
         let mut open = mine(dir);
         ground(&mut open, "light");
-        // As Escape in a color picker does, before the save and after it.
-        for wait in [false, true] {
-            for (path, was) in [
-                ("grounds.light.interaction.active", "#b5523b"),
-                ("grounds.light.surface.base", "#ffffff"),
-            ] {
-                choose_value(&mut open, path, "#ABCDEF");
-                if wait {
-                    saved(&mut open);
-                    assert!(user_theme(&open, "mine").contains("#ABCDEF"));
-                }
-                // Lowercase, as the picker sends a color.
-                choose_value(&mut open, path, was);
-                saved(&mut open);
-                let file = user_theme(&open, "mine");
-                assert!(!file.contains("#ABCDEF"), "{file}");
-                assert!(!file.contains("base"), "{file}");
-                assert!(file.contains("active = \"@ember\""), "{file}");
-            }
+        // As Escape in a color picker does before the change has rested.
+        for (path, was) in [
+            ("grounds.light.interaction.active", "#b5523b"),
+            ("grounds.light.surface.base", "#ffffff"),
+        ] {
+            choose_value(&mut open, path, "#abcdef");
+            choose_value(&mut open, path, was);
+            saved(&mut open);
+            assert_eq!(user_theme(&open, "mine"), OWN);
         }
     });
 }
 
+/// Waits until the theme that apps read draws `color` for a role of the light ground.
+fn drawn_base(open: &mut Open, color: &str) {
+    open.until("the outside change", |page| {
+        let themes = page.themes.value().unwrap();
+        themes.iter().any(|theme| {
+            let looks = theme.looks.as_ref().ok();
+            let drawn = looks.map(|l| l.in_mode(Mode::Light).window.surface.base);
+            drawn.is_some_and(|c| c.to_string() == color)
+        })
+    });
+}
+
 #[test]
-fn a_change_from_outside_is_what_a_color_goes_back_to() {
+fn the_color_in_force_is_the_one_chosen_whatever_changed_in_between() {
+    // With each change saved before the next one, and with all of them waiting at once.
+    for wait in [true, false] {
+        isolated(|dir| {
+            let mut open = mine(dir);
+            ground(&mut open, "light");
+            let path = "grounds.light.status.on_info";
+            for (path, color) in [
+                (path, "#123456"),
+                ("grounds.light.surface.base", "#00ff00"),
+                // The color that it first had, which was worked out from the background.
+                (path, "#ffffff"),
+            ] {
+                choose_value(&mut open, path, color);
+                if wait {
+                    saved(&mut open);
+                }
+            }
+            saved(&mut open);
+            assert_row(&open, path, &["#FFFFFF", "Set in your theme"]);
+            assert!(user_theme(&open, "mine").contains("on_info = \"#ffffff\""));
+        });
+    }
+}
+
+#[test]
+fn a_color_of_a_ground_that_builds_on_another_is_the_one_chosen() {
+    isolated(|dir| {
+        let choice = choose("mine");
+        let theme = "schema = 2\nid = \"mine\"\nextends = \"classic\"\nname = \"Mine\"\n";
+        let mut open = at(dir, &[("themes/mine.toml", theme), ("theme.toml", &choice)]);
+        let classic = midgard::theme::Catalog::builtin().load("classic").unwrap();
+        let options = midgard::theme::ResolveOptions {
+            mode: Mode::Dark,
+            reduce_motion: false,
+        };
+        let resolved = midgard::theme::Theme::resolve(&classic, options).unwrap();
+        let was = resolved.window.text.primary.to_string();
+        let path = "grounds.ink-window.text.primary";
+        for (path, color) in [
+            (path, "#123456"),
+            ("grounds.ink-shell.text.primary", "#00ff00"),
+            (path, was.as_str()),
+        ] {
+            choose_value(&mut open, path, color);
+            saved(&mut open);
+        }
+        ground(&mut open, "ink-window");
+        let shown = was.to_uppercase();
+        assert_row(&open, path, &[&shown, "Set in your theme"]);
+    });
+}
+
+#[test]
+fn a_color_chosen_after_an_outside_change_is_the_one_in_force() {
     isolated(|dir| {
         let mut open = mine(dir);
         ground(&mut open, "light");
-        let path = "grounds.light.interaction.active";
-        choose_value(&mut open, path, "#ABCDEF");
+        let path = "grounds.light.status.on_info";
+        choose_value(&mut open, path, "#123456");
         saved(&mut open);
         let file = dir.join("themes/mine.toml");
-        fs::write(&file, OWN.replace("@ember", "#112233")).unwrap();
-        open.until("the outside change", |page| {
-            let themes = page.themes.value().unwrap();
-            themes.iter().any(|theme| {
-                let looks = theme.looks.as_ref().ok();
-                let drawn = looks.map(|l| l.in_mode(Mode::Light).window.interaction.active);
-                drawn.is_some_and(|c| c.to_string() == "#112233")
-            })
-        });
-        assert_row(&open, path, &["#112233"]);
-        choose_value(&mut open, path, "#445566");
-        saved(&mut open);
-        // The color from before the outside change is now a color like any other, and not
-        // a way back to the palette reference that had it.
-        choose_value(&mut open, path, "#b5523b");
-        saved(&mut open);
         let text = user_theme(&open, "mine");
-        assert!(text.contains("active = \"#b5523b\""), "{text}");
+        let text = format!("{text}\n[grounds.light.surface]\nbase = \"#00ff00\"\n");
+        fs::write(&file, text).unwrap();
+        drawn_base(&mut open, "#00ff00");
+        choose_value(&mut open, path, "#ffffff");
+        saved(&mut open);
+        assert_row(&open, path, &["#FFFFFF", "Set in your theme"]);
     });
 }
 
@@ -845,35 +890,37 @@ fn a_color_can_be_chosen_while_its_reset_runs() {
         choose_value(&mut open, path, "#b5523b");
         saved(&mut open);
         // The reset does not win over the later choice.
-        assert!(user_theme(&open, "mine").contains("active = \"@ember\""));
+        assert!(user_theme(&open, "mine").contains("active = \"#b5523b\""));
     });
 }
 
 #[test]
 fn a_section_that_comes_from_outside_does_not_move_the_focus() {
-    isolated(|dir| {
-        let mut open = mine(dir);
-        ground(&mut open, "dark");
-        let path = "grounds.dark.surface.base";
-        let mut keys = keyboard();
-        tab_to(&mut keys, &open, path);
-        keys.look(&mut open);
-        // A ground of the light mode, so its section comes before that of the dark one.
-        let text = format!(
-            "{OWN}\n[grounds.dusk]\nextends = \"light\"\n\n[modes.light]\nshell = \"dusk\"\n"
-        );
-        fs::write(dir.join("themes/mine.toml"), text).unwrap();
-        open.until("the new ground", |page| {
-            let themes = page.themes.value().unwrap();
-            themes.iter().any(|theme| {
-                let written = theme.written.as_ref();
-                written.is_some_and(|w| w.file().grounds.contains_key("dusk"))
-            })
+    // A new section before all others, and one between two that are there.
+    for (mode, focused) in [("light", "dark"), ("dark", "light")] {
+        isolated(|dir| {
+            let mut open = mine(dir);
+            ground(&mut open, focused);
+            let path = format!("grounds.{focused}.surface.base");
+            let mut keys = keyboard();
+            tab_to(&mut keys, &open, &path);
+            keys.look(&mut open);
+            let text = format!(
+                "{OWN}\n[grounds.dusk]\nextends = \"light\"\n\n[modes.{mode}]\nshell = \"dusk\"\n"
+            );
+            fs::write(dir.join("themes/mine.toml"), text).unwrap();
+            open.until("the new ground", |page| {
+                let themes = page.themes.value().unwrap();
+                themes.iter().any(|theme| {
+                    let written = theme.written.as_ref();
+                    written.is_some_and(|w| w.file().grounds.contains_key("dusk"))
+                })
+            });
+            keys.look(&mut open);
+            assert!(open.shows("Colors of the ground dusk"));
+            assert!(keys.in_row(&open, &path), "{:?}", keys.focused(&open));
         });
-        keys.look(&mut open);
-        assert!(open.shows("Colors of the ground dusk"));
-        assert!(keys.in_row(&open, path), "{:?}", keys.focused(&open));
-    });
+    }
 }
 
 #[test]
@@ -1042,5 +1089,153 @@ fn a_reset_with_nothing_to_take_out_does_not_answer_a_click() {
             let _ = ui.simulate(simulator::click());
             assert_eq!(ui.into_messages().count(), clicks, "{path}");
         }
+    });
+}
+
+/// `mine` and a second theme of the user's own, with `mine` read-only and `other` chosen.
+fn two(dir: &Path) -> Open {
+    let other = OWN.replace("mine", "other");
+    let choice = choose("other");
+    let files = [
+        ("themes/mine.toml", OWN),
+        ("themes/other.toml", other.as_str()),
+        ("theme.toml", choice.as_str()),
+    ];
+    let open = at(dir, &files);
+    let file = dir.join("themes/mine.toml");
+    fs::set_permissions(&file, Permissions::from_mode(0o400)).unwrap();
+    open
+}
+
+fn choose_in_other(open: &mut Open, path: &str, value: &str) {
+    let message = editor::Message::Set {
+        theme: "other".to_owned(),
+        key: key(path),
+        value: value.into(),
+    };
+    send(open, message);
+}
+
+#[test]
+fn a_failed_save_is_not_shown_at_the_rows_of_another_theme() {
+    isolated(|dir| {
+        let mut open = two(dir);
+        ground(&mut open, "light");
+        choose_value(&mut open, "grounds.light.surface.base", "#abcdef");
+        saved(&mut open);
+        let error = open.page.themes.error().unwrap().to_string();
+        assert!(!row(&open, "grounds.light.surface.base").contains(&error));
+        assert_eq!(texts(&open, "theme-color-failure"), None);
+        // Still said, at the top of the page.
+        assert!(open.shows(&error));
+    });
+}
+
+#[test]
+fn a_failed_save_of_one_theme_does_not_undo_what_another_one_shows() {
+    isolated(|dir| {
+        let mut open = two(dir);
+        ground(&mut open, "light");
+        let path = "grounds.light.surface.base";
+        choose_value(&mut open, path, "#abcdef");
+        // A change of another theme saves what waits of `mine`, and a reset saves this one.
+        choose_in_other(&mut open, path, "#123456");
+        let message = editor::Message::Reset {
+            theme: "other".to_owned(),
+            key: key("grounds.light.interaction.active"),
+        };
+        send(&mut open, message);
+        // The answer of the first save, which is that of `mine`, and no other.
+        loop {
+            let message = open.messages.recv_timeout(LIMIT).unwrap();
+            let answer = matches!(
+                message,
+                Message::Editor(editor::Message::Values(values::Message::Saved(..)))
+            );
+            open.update(message);
+            if answer {
+                break;
+            }
+        }
+        assert_row(&open, path, &["#123456"]);
+        saved(&mut open);
+    });
+}
+
+/// The terminal colors of a theme file under `name`.
+fn palette(name: &str) -> String {
+    let set = |colors: &str| {
+        let line = |color: &str| format!("{color} = \"#202020\"\n");
+        colors.split(' ').map(line).collect::<String>()
+    };
+    let ansi = "black red green yellow blue magenta cyan white";
+    format!(
+        "\n[terminals.{name}]\n{}[terminals.{name}.normal]\n{}[terminals.{name}.bright]\n{}",
+        set("background foreground cursor cursor_text selection"),
+        set(ansi),
+        set(ansi),
+    )
+}
+
+#[test]
+fn a_palette_that_the_base_lacks_offers_no_reset() {
+    isolated(|dir| {
+        let text = format!("{OWN}{}\n[modes.light]\nterminal = \"t2\"\n", palette("t2"));
+        let mut open = own(&[("themes/mine.toml", &text)], dir);
+        terminal(&mut open, "t2");
+        reset(&mut open, "terminals.t2.foreground");
+        assert!(!open.page.editor.busy());
+        assert!(open.page.themes.error().is_none());
+    });
+}
+
+#[test]
+fn a_reset_that_is_refused_does_not_take_the_waiting_changes_with_it() {
+    isolated(|dir| {
+        let index = midgard::theme::INDEX_TOML.replace("id = \"index\"", "id = \"parent\"");
+        let parent = format!("{index}{}", palette("t2"));
+        let text = OWN.replace("extends = \"index\"", "extends = \"parent\"");
+        let text = format!(
+            "{text}{}\n[modes.light]\nterminal = \"t2\"\n",
+            palette("t2")
+        );
+        let files = [
+            ("themes/parent.toml", parent.as_str()),
+            ("themes/mine.toml", text.as_str()),
+        ];
+        let mut open = own(&files, dir);
+        // The base loses the palette, and the page has not heard of it yet.
+        fs::write(dir.join("themes/parent.toml"), &index).unwrap();
+        choose_value(&mut open, "grounds.light.surface.base", "#abcdef");
+        reset(&mut open, "terminals.t2.foreground");
+        saved(&mut open);
+        assert!(open.page.themes.error().is_some(), "the reset was refused");
+        let file = user_theme(&open, "mine");
+        assert!(file.contains("base = \"#abcdef\""), "{file}");
+        assert!(file.contains("foreground"), "{file}");
+    });
+}
+
+#[test]
+fn a_color_follows_the_file_after_a_save_that_another_one_overtook() {
+    isolated(|dir| {
+        let mut open = mine(dir);
+        ground(&mut open, "light");
+        let path = "grounds.light.surface.base";
+        choose_value(&mut open, path, "#abcdef");
+        // Saves it now, and the name is saved behind it before any answer is taken in.
+        reset(&mut open, "grounds.light.interaction.active");
+        super::editor::retype(&mut open, "Evening");
+        assert_eq!(open.click("Save name"), 1);
+        saved(&mut open);
+        open.until("the name", |page| !page.editor.saving());
+        let file = user_theme(&open, "mine");
+        fs::write(
+            dir.join("themes/mine.toml"),
+            file.replace("#abcdef", "#00ff00"),
+        )
+        .unwrap();
+        drawn_base(&mut open, "#00ff00");
+        assert_row(&open, path, &["#00FF00"]);
     });
 }

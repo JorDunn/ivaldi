@@ -174,7 +174,7 @@ impl Editor {
     /// The key whose failed save shows at its row, if that row is on the page.
     pub fn failure_at<'a>(&'a self, chosen: &str, themes: &Followed<Themes>) -> Option<&'a Key> {
         let written = written(themes, chosen)?;
-        let key = self.values.failed(themes)?;
+        let key = self.values.failed(chosen, themes)?;
         colors::is_shown(written, &self.open, key).then_some(key)
     }
 
@@ -241,14 +241,14 @@ impl Editor {
             Message::Set { theme, key, value } => {
                 let row = written(themes, &theme).and_then(|w| colors::row_of(w, &key));
                 if let Some(row) = row {
-                    let save = self.values.set(&theme, row.key, value, row.file, themes);
+                    let save = self.values.set(&theme, row.key, value, row.drawn, themes);
                     return save.map(Message::Values);
                 }
             }
             Message::Reset { theme, key } => {
                 let row = written(themes, &theme).and_then(|w| colors::row_of(w, &key));
                 if let Some(row) = row {
-                    let in_file = row.file.own.is_some();
+                    let in_file = row.in_file;
                     // Enter on a button with nothing to do sends nothing to be done.
                     if row.resettable && self.values.is_written(&theme, &key, in_file) {
                         let save = self.values.reset(&theme, row.key, in_file, themes);
@@ -259,13 +259,16 @@ impl Editor {
             Message::Values(message) => {
                 let saved = matches!(message, values::Message::Saved(..));
                 let task = self.values.update(message, themes).map(Message::Values);
-                if saved && self.values.failed(themes).is_some() {
+                if saved && themes.error().is_some() {
                     return Task::batch([task, reveal(colors::FAILURE)]);
                 }
                 return task;
             }
             Message::DismissFailure => {
-                let at = self.values.failed(themes).map(colors::first_row_id);
+                let chosen = selection.value().map(|chosen| chosen.theme.as_str());
+                let at = chosen
+                    .and_then(|chosen| self.values.failed(chosen, themes))
+                    .map(colors::first_row_id);
                 themes.dismiss();
                 // The message is gone with the button that had the focus.
                 if let Some(at) = at {

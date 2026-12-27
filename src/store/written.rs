@@ -179,6 +179,12 @@ impl Written {
         self.base.as_ref().map(|base| base.name.as_str())
     }
 
+    /// Whether the theme that the user's is built on has this table.
+    pub fn base_has(&self, table: [&str; 2]) -> bool {
+        let base = self.base.as_ref();
+        base.is_some_and(|base| lookup(&base.table, table.into_iter()).is_some())
+    }
+
     /// What the user's own file writes for `key`.
     pub fn own(&self, key: &Key) -> Option<&toml::Value> {
         lookup(&self.own, key.names())

@@ -19,7 +19,7 @@ use midgard::{Theme, style};
 use toml::Value;
 
 use super::super::CHROME;
-use super::values::{InFile, Values};
+use super::values::Values;
 use super::{Message, words};
 use crate::focus::focusable;
 use crate::notice;
@@ -399,7 +399,10 @@ fn drawn(written: &Written, section: &Section, role: &Role) -> Option<Value> {
 /// What a row needs to know about its value.
 pub struct Row {
     pub key: Key,
-    pub file: InFile,
+    /// Whether the user's file writes the key.
+    pub in_file: bool,
+    /// What the apps draw.
+    pub drawn: Value,
     /// Whether the theme still loads without what the user's file writes for the key.
     pub resettable: bool,
 }
@@ -414,21 +417,20 @@ pub fn row_of(written: &Written, key: &Key) -> Option<Row> {
 
 fn row_for(written: &Written, section: &Section, role: &Role) -> Option<Row> {
     let key = section.key(role.key);
-    let own = written.own(&key).cloned();
-    // A theme that is built on no other has to keep what a theme file needs.
+    // What the user's file writes can go if something is under it: a theme of the base
+    // that has this ground or palette, or a ground that this one builds on. Without that,
+    // only what the library can work out can go.
     let extends = match section {
         Section::Ground(name) => written.extended(name).is_some(),
         Section::Terminal(_) => false,
     };
-    let resettable = written.base().is_some()
+    let resettable = written.base_has(section.table())
         || extends
         || OPTIONAL.contains(&role.key)
         || matches!(role.kind, Kind::Alpha(_) | Kind::Stop(_));
     Some(Row {
-        file: InFile {
-            own,
-            drawn: drawn(written, section, role)?,
-        },
+        in_file: written.own(&key).is_some(),
+        drawn: drawn(written, section, role)?,
         key,
         resettable,
     })
@@ -697,11 +699,12 @@ fn row_view(
     let theme = view.theme;
     let Row {
         key,
-        file,
+        in_file,
+        drawn,
         resettable,
     } = row;
     let waiting = view.values.shown(view.id, &key);
-    let value = waiting.unwrap_or(&file.drawn);
+    let value = waiting.unwrap_or(&drawn);
     let (stop, row_name) = match role.kind {
         Kind::Stop(at) => (Some(at), format!("{}[{at}]", role.key)),
         _ => (None, role.key.to_owned()),
@@ -739,7 +742,7 @@ fn row_view(
             })
         }
     };
-    let written = view.values.is_written(view.id, &key, file.own.is_some());
+    let written = view.values.is_written(view.id, &key, in_file);
     let reset = Message::Reset {
         theme: view.id.to_owned(),
         key: key.clone(),
@@ -806,7 +809,7 @@ fn alpha(
     let to = move |percent: u8| on_change(f64::from(percent) / 100.0);
     let by_key = to.clone();
     let control = slider(0..=100, percent, to)
-        .width(theme.sizes.menu_width / 2.0)
+        .width(Fill)
         .style(style::slider::rest(theme, CHROME));
     let control = widget::focus_stop(theme, CHROME, control, move |key| {
         let next = match key {

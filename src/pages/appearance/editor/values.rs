@@ -28,16 +28,8 @@ pub const SETTLE: Duration = Duration::from_millis(250);
 pub enum Message {
     /// Some time has passed since a change.
     Settle,
-    /// The save of these keys has ended.
-    Saved(Vec<Key>, Event<Vec<Installed>>),
-}
-
-/// What the file says about a key before the change.
-pub struct InFile {
-    /// What the user's own file writes.
-    pub own: Option<Value>,
-    /// What the apps draw.
-    pub drawn: Value,
+    /// The save of these keys of the theme with this id has ended.
+    Saved(String, Vec<Key>, Event<Vec<Installed>>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -46,15 +38,6 @@ struct Change {
     write: Option<Value>,
     /// What the control shows, if that is known before the file is read again.
     shows: Option<Value>,
-}
-
-/// The way back to how a key was before the user started to change it.
-struct Undo {
-    wrote: Option<Value>,
-    drew: Value,
-    /// What the last change writes. A file that says something else was changed from
-    /// outside, and the way back is no longer this one.
-    last: Option<Value>,
 }
 
 #[derive(Default)]
@@ -67,15 +50,14 @@ pub struct Values {
     sent: BTreeMap<Key, Change>,
     /// How many saves have not answered.
     running: usize,
-    undo: BTreeMap<Key, Undo>,
     /// When the last change was made.
     changed: Option<Instant>,
     /// Whether a [`Message::Settle`] is on its way.
     timed: bool,
     /// The key that was changed last.
     last: Option<Key>,
-    /// The key to show a failed save at.
-    failed: Option<Key>,
+    /// The theme and the key to show a failed save at.
+    failed: Option<(String, Key)>,
 }
 
 impl Values {
@@ -102,10 +84,11 @@ impl Values {
         !self.pending.is_empty() || self.running > 0
     }
 
-    /// The key whose save failed, if the failure is still the one to show.
-    pub fn failed(&self, themes: &Followed<Themes>) -> Option<&Key> {
+    /// The key of `theme` whose save failed, if the failure is still the one to show.
+    pub fn failed(&self, theme: &str, themes: &Followed<Themes>) -> Option<&Key> {
         let failed = matches!(themes.error(), Some(Error::Save(_)));
-        self.failed.as_ref().filter(|_| failed)
+        let (of, key) = self.failed.as_ref().filter(|_| failed)?;
+        (of == theme).then_some(key)
     }
 
     /// Another save was asked for, so a failure from now on is not of these values.
@@ -113,59 +96,46 @@ impl Values {
         self.failed = None;
     }
 
-    /// Gives `key` the value `value`. Back to what it was before, the file is as it was
-    /// before too: a reference to the palette comes back, and a key that was not written is
-    /// taken out. So Escape in a color picker leaves no trace.
+    /// Gives `key` the value `value`. `drawn` is what the apps draw for it now.
+    ///
+    /// A change that is taken back before it is saved, as Escape in a color picker does,
+    /// writes nothing, so that a reference to the palette stays and a key that was not
+    /// written stays out. Only while it is the one change that waits: another one can alter
+    /// what the key falls back to, and then the value has to be written. A saved change
+    /// has no way back but Reset.
     pub fn set(
         &mut self,
         theme: &str,
         key: Key,
         value: Value,
-        file: InFile,
+        drawn: Value,
         themes: &mut Followed<Themes>,
     ) -> Task<Message> {
         let first = self.turn_to(theme, themes);
-        let drawn = self.shown(theme, &key).unwrap_or(&file.drawn);
         // What a reset that still runs will give is not known.
         let known = self
             .change(theme, &key)
             .is_none_or(|change| change.shows.is_some());
-        if known && *drawn == value {
+        if known && *self.shown(theme, &key).unwrap_or(&drawn) == value {
             return first;
         }
-        let drawn = drawn.clone();
-        let waits = self.pending.contains_key(&key) || self.sent.contains_key(&key);
-        if !waits
-            && self
-                .undo
-                .get(&key)
-                .is_some_and(|undo| undo.last != file.own)
-        {
-            self.undo.remove(&key);
-        }
-        let undo = self.undo.entry(key.clone()).or_insert_with(|| Undo {
-            wrote: file.own.clone(),
-            drew: drawn,
-            last: file.own.clone(),
-        });
-        let write = if value == undo.drew {
-            undo.wrote.clone()
-        } else {
-            Some(value.clone())
-        };
-        undo.last.clone_from(&write);
+        let alone = self.sent.is_empty() && self.pending.keys().all(|other| *other == key);
         self.last = Some(key.clone());
-        if write == file.own && !self.sent.contains_key(&key) {
+        if alone && value == drawn {
             self.pending.remove(&key);
         } else {
-            let shows = Some(value);
-            self.pending.insert(key, Change { write, shows });
+            let change = Change {
+                write: Some(value.clone()),
+                shows: Some(value),
+            };
+            self.pending.insert(key, change);
         }
         self.changed = Some(Instant::now());
         Task::batch([first, self.time(SETTLE)])
     }
 
-    /// Takes `key` out of the user's file, so that the value of the base applies again.
+    /// Takes `key` out of the user's file, so that the value of the base applies again. In a
+    /// save of its own: a removal that the library refuses takes no other change with it.
     pub fn reset(
         &mut self,
         theme: &str,
@@ -174,7 +144,9 @@ impl Values {
         themes: &mut Followed<Themes>,
     ) -> Task<Message> {
         let first = self.turn_to(theme, themes);
-        self.undo.remove(&key);
+        // What waited to be written for it is not wanted any more.
+        self.pending.remove(&key);
+        let others = self.flush(themes);
         self.last = Some(key.clone());
         if in_file || self.sent.contains_key(&key) {
             let change = Change {
@@ -182,11 +154,8 @@ impl Values {
                 shows: None,
             };
             self.pending.insert(key, change);
-        } else {
-            // It was only waiting to be written.
-            self.pending.remove(&key);
         }
-        Task::batch([first, self.flush(themes)])
+        Task::batch([first, others, self.flush(themes)])
     }
 
     /// Changes from here on are of `theme`. Those of another one are saved first.
@@ -197,7 +166,6 @@ impl Values {
         let first = self.flush(themes);
         theme.clone_into(&mut self.theme);
         self.sent.clear();
-        self.undo.clear();
         self.failed = None;
         first
     }
@@ -216,9 +184,10 @@ impl Values {
         self.sent.extend(changes);
         self.running += 1;
         self.failed = None;
+        let theme = self.theme.clone();
         themes
-            .change(self.theme.clone(), writes)
-            .map(move |event| Message::Saved(keys.clone(), event))
+            .change(theme.clone(), writes)
+            .map(move |event| Message::Saved(theme.clone(), keys.clone(), event))
     }
 
     pub fn update(&mut self, message: Message, themes: &mut Followed<Themes>) -> Task<Message> {
@@ -234,15 +203,18 @@ impl Values {
                     _ => self.flush(themes),
                 }
             }
-            Message::Saved(keys, event) => {
+            Message::Saved(theme, keys, event) => {
                 self.running -= 1;
                 if event.is_failed_save() {
-                    for key in &keys {
-                        self.sent.remove(key);
-                        self.undo.remove(key);
+                    // The same keys may wait for another theme by now.
+                    if theme == self.theme {
+                        for key in &keys {
+                            self.sent.remove(key);
+                        }
                     }
                     let last = self.last.clone().filter(|last| keys.contains(last));
-                    self.failed = last.or_else(|| keys.last().cloned());
+                    let at = last.or_else(|| keys.last().cloned());
+                    self.failed = at.map(|key| (theme, key));
                 }
                 themes.update(event);
                 self.settled(themes);
