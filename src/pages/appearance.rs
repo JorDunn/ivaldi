@@ -1,6 +1,7 @@
 //! The Appearance page: the theme, light or dark, and reduced motion.
 
 use iced::keyboard::key::Named;
+use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, column, container, row};
 use iced::{Center, Element, Fill, Subscription, Task};
 use ivaldi::store::{Choice, Event, Followed, Installed, Store, Themes};
@@ -15,6 +16,9 @@ use crate::focus::focusable;
 use crate::notice;
 
 const CHROME: Chrome = Chrome::Window;
+
+/// Marks the chosen theme when it cannot be used. A theme that can is marked by its fill.
+const CHOSEN: &str = "Chosen theme, which cannot be used";
 
 const MODES: [(Preference<Mode>, &str); 3] = [
     (Preference::Auto, "Automatic"),
@@ -154,12 +158,12 @@ impl Appearance {
             let id = installed.id.as_str();
             list = list.push(match &installed.looks {
                 Ok(looks) => tile(theme, id, looks.in_mode(theme.mode), id == chosen),
-                Err(reason) => unusable(theme, id, reason.to_string()),
+                Err(reason) => unusable(theme, id, reason.to_string(), id == chosen),
             });
         }
         if themes.iter().all(|installed| installed.id != chosen) {
             let reason = format!("no theme with id `{chosen}` was found");
-            list = list.push(unusable(theme, chosen, reason));
+            list = list.push(unusable(theme, chosen, reason, true));
         }
         list.into()
     }
@@ -221,7 +225,7 @@ fn tile<'a>(theme: &Theme, id: &'a str, looks: &'a Theme, chosen: bool) -> Eleme
         name = name.color(on_selection);
         under = under.color(on_selection);
     }
-    let words = column![name, under].spacing(theme.sizes.gap_tight);
+    let words = column![wrapped(name), wrapped(under)].spacing(theme.sizes.gap_tight);
     let line = row![preview(looks), words.width(Fill)]
         .spacing(theme.sizes.island_gap)
         .align_y(Center);
@@ -234,18 +238,23 @@ fn tile<'a>(theme: &Theme, id: &'a str, looks: &'a Theme, chosen: bool) -> Eleme
     focusable(theme, CHROME, choose, tile)
 }
 
-/// A theme that cannot be chosen, with the reason. It is no button and no Tab stop.
-fn unusable<'a>(theme: &Theme, id: &'a str, reason: String) -> Element<'a, Message> {
+/// A theme that cannot be chosen, with the reason. It is no button. It is a Tab stop that
+/// does nothing, so that the keyboard scrolls to it.
+fn unusable<'a>(theme: &Theme, id: &'a str, reason: String, chosen: bool) -> Element<'a, Message> {
     let off = theme.ground(CHROME).text.disabled.into_iced();
     let words = column![
-        text::body(theme, CHROME, id).color(off),
-        text::secondary(theme, CHROME, reason),
+        wrapped(text::body(theme, CHROME, id).color(off)),
+        wrapped(text::secondary(theme, CHROME, reason)),
     ]
+    .push(chosen.then(|| text::body(theme, CHROME, CHOSEN)))
     .spacing(theme.sizes.gap_tight);
-    container(words)
-        .width(Fill)
-        .padding(theme.sizes.pill_gap + style::container::focus_frame_padding(theme))
-        .into()
+    let entry = container(words).width(Fill).padding(theme.sizes.pill_gap);
+    widget::focus_stop(theme, CHROME, entry, |_| None)
+}
+
+/// A line that also breaks inside a word that is too long for it.
+fn wrapped(line: iced::widget::Text<'_>) -> iced::widget::Text<'_> {
+    line.width(Fill).wrapping(Wrapping::WordOrGlyph)
 }
 
 /// A small piece of a window in the theme's own colors: its text, a card, its accent and the three

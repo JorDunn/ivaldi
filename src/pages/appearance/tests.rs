@@ -5,17 +5,20 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use iced::advanced::subscription::into_recipes;
+use iced::advanced::widget::Id;
 use iced::advanced::widget::Operation;
+use iced::advanced::widget::operation::Focusable;
 use iced::advanced::widget::operation::Outcome;
 use iced::advanced::widget::operation::focusable::focus_next;
-use iced::advanced::{clipboard, renderer::Headless};
+use iced::advanced::{clipboard, renderer, renderer::Headless};
 use iced::futures::executor::block_on;
 use iced::futures::{StreamExt, stream};
 use iced::keyboard::key::Named;
-use iced::{Font, Pixels, Size, mouse};
+use iced::{Event as Input, Font, Pixels, Rectangle, Size, mouse, window};
 use iced_test::runtime::user_interface::{Cache, UserInterface};
 use iced_test::runtime::{Action, task};
 use iced_test::simulator;
+use midgard::theme::SIZES;
 use tempfile::TempDir;
 
 use super::*;
@@ -113,6 +116,32 @@ impl Open {
             .is_ok()
     }
 
+    /// Where `text` is on a page of this size.
+    #[track_caller]
+    fn place(&self, theme: &Theme, size: Size, text: &str) -> Rectangle {
+        let view = self.page.view(theme);
+        let mut ui = simulator::Simulator::with_size(iced::Settings::default(), size, view);
+        ui.find(text)
+            .unwrap_or_else(|_| panic!("{text} is not on the page"))
+            .bounds()
+    }
+
+    /// Where the Tab stop `stop` of the page is, from 1.
+    fn stop(&self, stop: usize) -> Rectangle {
+        let theme = Theme::classic(Mode::Dark);
+        let mut renderer = software();
+        let mut ui = UserInterface::build(
+            self.page.view(&theme),
+            ROOM,
+            Cache::default(),
+            &mut renderer,
+        );
+        focus(&mut ui, &renderer, stop);
+        let mut find = Focused(None);
+        ui.operate(&renderer, &mut find);
+        find.0.expect("a stop has the focus")
+    }
+
     /// Clicks on `text` and gives the messages of that to the page. Returns how many.
     #[track_caller]
     fn click(&mut self, text: &str) -> usize {
@@ -131,28 +160,14 @@ impl Open {
     /// The messages of pressing `key` at the Tab stop `stop` of the page, from 1.
     fn press(&self, stop: usize, key: Named) -> Vec<Message> {
         let theme = Theme::classic(Mode::Dark);
-        let mut renderer = block_on(<iced::Renderer as Headless>::new(
-            Font::with_name("Fira Sans"),
-            Pixels(16.0),
-            Some("tiny-skia"),
-        ))
-        .expect("the software renderer needs no display");
+        let mut renderer = software();
         let mut ui = UserInterface::build(
             self.page.view(&theme),
-            Size::new(800.0, 800.0),
+            ROOM,
             Cache::default(),
             &mut renderer,
         );
-        for _ in 0..stop {
-            // It counts the stops first, and then gives the focus: two operations.
-            let mut next: Option<Box<dyn Operation>> = Some(Box::new(focus_next()));
-            while let Some(mut operation) = next.take() {
-                ui.operate(&renderer, operation.as_mut());
-                if let Outcome::Chain(chained) = operation.finish() {
-                    next = Some(chained);
-                }
-            }
-        }
+        focus(&mut ui, &renderer, stop);
         let mut messages = Vec::new();
         let events: Vec<_> = simulator::tap_key(key, None).collect();
         let _ = ui.update(
@@ -177,6 +192,185 @@ impl Open {
         let themes = self.page.themes.value().unwrap();
         let theme = themes.iter().find(|theme| theme.id == id).unwrap();
         theme.looks.as_ref().unwrap_err().to_string()
+    }
+}
+
+/// Room for the whole page.
+const ROOM: Size = Size::new(800.0, 800.0);
+
+fn software() -> iced::Renderer {
+    block_on(<iced::Renderer as Headless>::new(
+        Font::with_name("Fira Sans"),
+        Pixels(16.0),
+        Some("tiny-skia"),
+    ))
+    .expect("the software renderer needs no display")
+}
+
+/// Presses Tab `stops` times.
+fn focus(
+    ui: &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>,
+    renderer: &iced::Renderer,
+    stops: usize,
+) {
+    for _ in 0..stops {
+        // It counts the stops first, and then gives the focus: two operations.
+        let mut next: Option<Box<dyn Operation>> = Some(Box::new(focus_next()));
+        while let Some(mut operation) = next.take() {
+            ui.operate(renderer, operation.as_mut());
+            if let Outcome::Chain(chained) = operation.finish() {
+                next = Some(chained);
+            }
+        }
+    }
+}
+
+/// Finds the control that has the focus.
+struct Focused(Option<Rectangle>);
+
+impl Operation for Focused {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, _id: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+        if state.is_focused() {
+            self.0 = Some(bounds);
+        }
+    }
+}
+
+/// A theme with a window color and an accent that nothing else has.
+fn colored(id: &str, base: &str, active: &str) -> String {
+    format!(
+        "schema = 2\nid = \"{id}\"\nextends = \"index\"\nname = \"{id} colors\"\n\
+         [grounds.light.surface]\nbase = \"{base}\"\n\
+         [grounds.light.interaction]\nactive = \"{active}\"\n"
+    )
+}
+
+#[test]
+fn each_preview_is_drawn_in_the_colors_of_its_theme() {
+    const RED: [[u8; 3]; 2] = [[0xF0, 0xC0, 0xC1], [0xA0, 0x10, 0x11]];
+    const BLUE: [[u8; 3]; 2] = [[0xC2, 0xC3, 0xF4], [0x12, 0x13, 0xA4]];
+    let open = Open::new(&[
+        ("themes/red.toml", &colored("red", "#F0C0C1", "#A01011")),
+        ("themes/blue.toml", &colored("blue", "#C2C3F4", "#1213A4")),
+    ]);
+    // The window is in neither of them.
+    let theme = Theme::index(Mode::Light);
+
+    let mut renderer = software();
+    let mut ui = UserInterface::build(
+        open.page.view(&theme),
+        ROOM,
+        Cache::default(),
+        &mut renderer,
+    );
+    let redraw = Input::Window(window::Event::RedrawRequested(Instant::now()));
+    let cursor = mouse::Cursor::Unavailable;
+    let mut messages = Vec::new();
+    let _ = ui.update(
+        &[redraw],
+        cursor,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    let look = midgard::to_iced_theme(&theme, Chrome::Window);
+    ui.draw(&mut renderer, &look, &renderer::Style::default(), cursor);
+    let size = Size::new(ROOM.width as u32, ROOM.height as u32);
+    let pixels = renderer.screenshot(size, 1.0, iced::Color::TRANSPARENT);
+
+    // The preview is on the lines of the name, left of it.
+    for (name, own, other) in [("red colors", RED, BLUE), ("blue colors", BLUE, RED)] {
+        let words = open.place(&theme, ROOM, name);
+        let (left, top) = (words.x as usize, words.y as usize);
+        let found: Vec<&[u8]> = (top..top + words.height as usize)
+            .flat_map(|y| {
+                let line = y * size.width as usize;
+                pixels[line * 4..(line + left) * 4].chunks(4)
+            })
+            .map(|pixel| &pixel[..3])
+            .collect();
+        for color in own {
+            assert!(found.contains(&&color[..]), "{name}: {color:?} is missing");
+        }
+        for color in other {
+            assert!(!found.contains(&&color[..]), "{name}: has {color:?}");
+        }
+    }
+}
+
+const CHOSEN: &str = "Chosen theme, which cannot be used";
+
+#[test]
+fn a_chosen_theme_that_cannot_be_used_says_that_it_is_chosen() {
+    let broken = [
+        ("themes/broken.toml", "schema = [\n"),
+        ("themes/worse.toml", "schema = [\n"),
+    ];
+    let theme = Theme::classic(Mode::Dark);
+    for chosen in ["broken", "gone"] {
+        let choice = format!("theme = \"{chosen}\"\n");
+        let open = Open::new(&[broken[0], broken[1], ("theme.toml", &choice)]);
+        let mark = open.place(&theme, ROOM, CHOSEN);
+        let name = open.place(&theme, ROOM, chosen);
+        assert!(mark.y > name.y, "{chosen}: the mark is under its entry");
+        if chosen == "broken" {
+            let next = open.place(&theme, ROOM, "Classic");
+            assert!(mark.y < next.y, "the mark is not on another entry");
+        }
+    }
+    let open = Open::new(&broken);
+    assert!(!open.shows(CHOSEN));
+}
+
+#[test]
+fn every_entry_is_a_stop_and_an_unusable_one_cannot_be_chosen() {
+    let open = Open::new(&[
+        ("themes/broken.toml", "schema = [\n"),
+        ("theme.toml", "theme = \"gone\"\n"),
+    ]);
+    let theme = Theme::classic(Mode::Dark);
+    // After the mode and the motion: broken, classic, index and the missing one.
+    for (stop, reason) in [
+        (3, open.reason("broken")),
+        (6, "no theme with id `gone` was found".to_owned()),
+    ] {
+        let reason = open.place(&theme, ROOM, &reason);
+        let control = open.stop(stop);
+        assert!(
+            control.contains(reason.center()),
+            "stop {stop} at {control:?} does not show {reason:?}"
+        );
+        for key in [Named::Enter, Named::Space] {
+            assert!(open.press(stop, key).is_empty());
+        }
+    }
+}
+
+#[test]
+fn long_names_without_spaces_wrap_in_the_narrowest_window() {
+    let long = "Unbroken".repeat(12);
+    let named = MINE.replace("My theme", &long);
+    let broken = format!("themes/{}.toml", "stem".repeat(24));
+    let open = Open::new(&[("themes/mine.toml", &named), (&broken, "schema = [\n")]);
+    let theme = Theme::classic(Mode::Dark);
+    // The page at the narrowest: the pane, less the scroll bar.
+    let width = SIZES.pane_min_width - SIZES.progress_girth - SIZES.gap_tight;
+    let size = Size::new(width, 1600.0);
+    let line = open.place(&theme, size, "Classic").height;
+    for text in [long, "stem".repeat(24)] {
+        let place = open.place(&theme, size, &text);
+        assert!(
+            place.height > 1.5 * line,
+            "{text} is on one line: {place:?}"
+        );
+        assert!(
+            place.x + place.width <= width,
+            "{text} is cut off: {place:?}"
+        );
     }
 }
 
