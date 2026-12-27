@@ -78,6 +78,7 @@ async fn serve(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             patience: Duration::from_secs(10),
         },
         idle: Duration::from_secs(60),
+        last_calls: Duration::from_millis(50),
     };
     println!("Ready, with the interfaces eth0 and wlan0. Stop it with Ctrl+C.");
     let mut terminate = signal(SignalKind::terminate())?;

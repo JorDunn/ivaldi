@@ -45,7 +45,7 @@ struct World {
 }
 
 #[derive(Clone)]
-struct Fake(Arc<Mutex<World>>);
+pub(crate) struct Fake(Arc<Mutex<World>>);
 
 impl Networkd for Fake {
     async fn is_running(&self) -> bool {
@@ -97,14 +97,14 @@ impl DeleteLink for Fake {
     }
 }
 
-struct Setup {
-    _temp: tempfile::TempDir,
+pub(crate) struct Setup {
+    pub(crate) temp: tempfile::TempDir,
     folder: PathBuf,
     fake: Fake,
-    changes: Changes<Fake, Fake>,
+    pub(crate) changes: Changes<Fake, Fake>,
 }
 
-fn setup() -> Setup {
+pub(crate) fn setup() -> Setup {
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().canonicalize().unwrap().join("network");
     fs::create_dir(&folder).unwrap();
@@ -129,7 +129,7 @@ fn setup() -> Setup {
         patience: Duration::from_secs(10),
     };
     Setup {
-        _temp: temp,
+        temp,
         folder,
         changes: Changes::new(place, fake.clone(), fake.clone()),
         fake,

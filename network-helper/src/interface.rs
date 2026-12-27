@@ -4,10 +4,9 @@
 //! the queue, ask polkit, take the lock, and only then look at the system.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Serialize, Serializer};
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{Mutex, MutexGuard, watch};
 use zbus::DBusError;
 use zbus::message::{Flags, Header, Message};
 use zbus::names::ErrorName;
@@ -71,7 +70,7 @@ pub struct Interface<N, D, A> {
     pub waiting: Waiting,
     pub activity: Activity,
     /// Set when the helper has to stop. A call that waits is then refused.
-    pub stopping: Arc<AtomicBool>,
+    pub stopping: watch::Sender<bool>,
 }
 
 /// The right to make one change. It holds the lock and the place in the queue.
@@ -91,21 +90,29 @@ where
     async fn list(
         &self,
         #[zbus(header)] header: Header<'_>,
-    ) -> Result<(Vec<WiredOut>, Vec<VpnOut>, String), Refused> {
+    ) -> Result<(Vec<WiredOut>, Vec<VpnOut>, Answered<String>), Refused> {
         let call = self.activity.begin();
         let result = async {
             let turn = self.turn(&header, Action::Read, None).await?;
             turn.changes.list()
         };
-        let saved = answer(call, result.await)?.value;
+        let Answered {
+            value: saved,
+            _call,
+        } = answer(call, result.await)?;
         let hotspot = saved
             .hotspot
             .map(|interface| interface.as_str().to_owned())
             .unwrap_or_default();
+        // A tuple, so that the interface keeps its three arguments. The last one holds the
+        // call until all are sent.
         Ok((
             saved.wired.into_iter().map(WiredOut::from).collect(),
             saved.vpns.into_iter().map(VpnOut::from).collect(),
-            hotspot,
+            Answered {
+                value: hotspot,
+                _call,
+            },
         ))
     }
 
@@ -116,7 +123,7 @@ where
         ipv4: IpText,
         ipv6: IpText,
         dns: Vec<String>,
-    ) -> Result<(), Refused> {
+    ) -> Result<Answered<()>, Refused> {
         let call = self.activity.begin();
         let result = async {
             let wired = Wired::new(
@@ -129,14 +136,14 @@ where
             let turn = self.turn(&header, Action::SetWired, detail).await?;
             turn.changes.set_wired(&wired).await
         };
-        answer(call, result.await).map(drop)
+        answer(call, result.await)
     }
 
     async fn remove_wired(
         &self,
         #[zbus(header)] header: Header<'_>,
         interface: String,
-    ) -> Result<(), Refused> {
+    ) -> Result<Answered<()>, Refused> {
         let call = self.activity.begin();
         let result = async {
             let interface = InterfaceName::parse(&interface)?;
@@ -144,7 +151,7 @@ where
             let turn = self.turn(&header, Action::SetWired, detail).await?;
             turn.changes.remove_wired(&interface).await
         };
-        answer(call, result.await).map(drop)
+        answer(call, result.await)
     }
 
     #[allow(clippy::too_many_arguments, reason = "the D-Bus method has these")]
@@ -186,7 +193,7 @@ where
         &self,
         #[zbus(header)] header: Header<'_>,
         name: String,
-    ) -> Result<(), Refused> {
+    ) -> Result<Answered<()>, Refused> {
         let call = self.activity.begin();
         let result = async {
             let name = VpnName::parse(&name)?;
@@ -194,7 +201,7 @@ where
             let turn = self.turn(&header, Action::SetWireGuard, detail).await?;
             turn.changes.remove_vpn(&name).await
         };
-        answer(call, result.await).map(drop)
+        answer(call, result.await)
     }
 
     /// An empty interface removes the hotspot's file.
@@ -202,7 +209,7 @@ where
         &self,
         #[zbus(header)] header: Header<'_>,
         interface: String,
-    ) -> Result<(), Refused> {
+    ) -> Result<Answered<()>, Refused> {
         let call = self.activity.begin();
         let result = async {
             let interface = match interface.as_str() {
@@ -216,7 +223,7 @@ where
                 None => turn.changes.remove_hotspot().await,
             }
         };
-        answer(call, result.await).map(drop)
+        answer(call, result.await)
     }
 }
 
@@ -249,14 +256,24 @@ impl<N, D, A: Authority> Interface<N, D, A> {
             detail,
             may_prompt,
         };
-        match self.authority.ask(question).await {
+        let mut stopping = self.stopping.subscribe();
+        let answer = tokio::select! {
+            biased;
+            // A helper that stops makes no new change, so the prompt's answer is not needed.
+            // The sender lives as long as `self`, so this wait never fails.
+            () = async { drop(stopping.wait_for(|stopping| *stopping).await) } => {
+                return Err(Error::Busy);
+            }
+            answer = self.authority.ask(question) => answer,
+        };
+        match answer {
             Answer::Yes => {}
             Answer::No => return Err(Error::AccessDenied),
             Answer::NeedsPassword => return Err(Error::InteractiveAuthorizationRequired),
         }
 
         let changes = self.changes.lock().await;
-        if self.stopping.load(Ordering::SeqCst) {
+        if *self.stopping.borrow() {
             return Err(Error::Busy);
         }
         Ok(Turn {
@@ -267,8 +284,8 @@ impl<N, D, A: Authority> Interface<N, D, A> {
 }
 
 /// An answer that holds its [`Call`] until zbus has sent it, so that the helper does not exit
-/// before. `AddWireGuard` needs this, because the helper exits right after it. After the
-/// other methods it stays for a while, so they return plain values.
+/// before. Every method needs this: the helper exits right after `AddWireGuard`, and it can
+/// be told to stop at any time.
 struct Answered<T> {
     value: T,
     _call: Call,
@@ -375,7 +392,130 @@ impl From<ShownPeer> for PeerOut {
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Waker};
+
+    use zbus::names::UniqueName;
+
     use super::*;
+    use crate::changes::tests::{Fake, setup};
+    use crate::settings::tests::{KEY, PEER_KEY, PSK};
+
+    /// A polkit that says yes at once, so that a call gets to the lock without a wait.
+    struct Allow;
+
+    impl Authority for Allow {
+        async fn user(&self, _caller: &UniqueName<'_>) -> Option<u32> {
+            Some(1000)
+        }
+
+        async fn ask(&self, _question: Question<'_>) -> Answer {
+            Answer::Yes
+        }
+    }
+
+    /// The interface over a scratch folder, which lasts as long as the second value.
+    fn interface() -> (Interface<Fake, Fake, Allow>, tempfile::TempDir) {
+        let setup = setup();
+        let interface = Interface {
+            changes: Arc::new(Mutex::new(setup.changes)),
+            authority: Allow,
+            waiting: Waiting::default(),
+            activity: Activity::default(),
+            stopping: watch::Sender::new(false),
+        };
+        (interface, setup.temp)
+    }
+
+    fn message() -> Message {
+        Message::method_call(OBJECT_PATH, "Method")
+            .unwrap()
+            .sender(":1.7")
+            .unwrap()
+            .build(&())
+            .unwrap()
+    }
+
+    /// Whether the helper counts no open call, and so may exit.
+    fn no_open_call(activity: &Activity) -> bool {
+        pin!(activity.quiet())
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_ready()
+    }
+
+    /// zbus keeps what a method returns until it has sent it. So a call that stays open as
+    /// long as that value lives stays open until the answer is out.
+    #[track_caller]
+    fn holds_the_helper<T>(activity: &Activity, answer: Result<T, Refused>) {
+        assert!(answer.is_ok(), "the call failed");
+        assert!(
+            !no_open_call(activity),
+            "the answer does not hold the helper"
+        );
+        drop(answer);
+        assert!(no_open_call(activity));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_answer_holds_the_helper_until_it_is_sent() {
+        let (interface, _folder) = interface();
+        let activity = &interface.activity;
+        let message = message();
+        let header = || message.header();
+        let text = |text: &str| text.to_owned();
+        let auto = || (text("auto"), Vec::new(), String::new());
+
+        let answer = interface.list(header()).await;
+        holds_the_helper(activity, answer);
+        let answer = interface
+            .set_wired(header(), text("eth0"), auto(), auto(), Vec::new())
+            .await;
+        holds_the_helper(activity, answer);
+        let answer = interface.remove_wired(header(), text("eth0")).await;
+        holds_the_helper(activity, answer);
+        let answer = interface.set_hotspot(header(), text("wlan0")).await;
+        holds_the_helper(activity, answer);
+        let answer = interface.set_hotspot(header(), String::new()).await;
+        holds_the_helper(activity, answer);
+        let peer = PeerText {
+            public_key: text(PEER_KEY),
+            preshared_key: text(PSK).into(),
+            endpoint: text("vpn.example.org:51820"),
+            allowed_ips: vec![text("10.9.0.0/24")],
+            keepalive: 25,
+        };
+        let answer = interface
+            .add_wireguard(
+                header(),
+                text("home"),
+                text(KEY).into(),
+                0,
+                vec![text("10.9.0.2/32")],
+                Vec::new(),
+                vec![peer],
+            )
+            .await;
+        holds_the_helper(activity, answer);
+        let answer = interface.remove_wireguard(header(), text("home")).await;
+        holds_the_helper(activity, answer);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_that_waits_for_its_turn_makes_no_change_after_a_stop() {
+        let (interface, _folder) = interface();
+        let message = message();
+        let header = message.header();
+        let running = interface.changes.lock().await;
+        let mut waiting = pin!(interface.turn(&header, Action::SetWired, None));
+        // Everything before the lock answers at once, so this stops at the lock.
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(waiting.as_mut().poll(&mut context).is_pending());
+
+        interface.stopping.send_replace(true);
+        drop(running);
+        assert!(matches!(waiting.await, Err(Error::Busy)));
+    }
 
     #[test]
     fn the_signatures_are_those_of_the_design() {
