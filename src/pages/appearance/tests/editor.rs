@@ -543,6 +543,26 @@ fn a_theme_that_cannot_be_used_is_not_offered_for_a_copy() {
 }
 
 #[test]
+fn typing_while_the_theme_cannot_be_used_leaves_the_name_alone() {
+    let choice = choose("mine");
+    let mut open = Open::new(&[("themes/mine.toml", MINE), ("theme.toml", &choice)]);
+    retype(&mut open, "Evening");
+    let file = open.dir.path().join("themes/mine.toml");
+    fs::write(&file, "schema = [\n").unwrap();
+    open.until("broken", |page| {
+        let themes = page.themes.value().unwrap();
+        themes.iter().any(|theme| theme.looks.is_err())
+    });
+    retype(&mut open, "q");
+    fs::write(&file, MINE).unwrap();
+    open.until("mended", |page| {
+        let themes = page.themes.value().unwrap();
+        themes.iter().all(|theme| theme.looks.is_ok())
+    });
+    assert_eq!(field(&open), Some("Evening".to_owned()));
+}
+
+#[test]
 fn a_second_press_makes_no_second_copy() {
     isolated(|dir| {
         let mut open = at(dir, &[]);

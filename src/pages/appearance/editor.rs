@@ -147,8 +147,13 @@ impl Editor {
     ) -> Task<Message> {
         match message {
             Message::Typed(text) => {
-                if let Some(chosen) = selection.value() {
-                    self.draft = Some((chosen.theme.clone(), text));
+                // With no theme to edit the field shows nothing of what is typed, so it
+                // must not take the place of a name that was typed before.
+                let chosen = selection.value().map(|chosen| &chosen.theme);
+                if let (Some(chosen), Some(themes)) = (chosen, themes.value())
+                    && target(themes, chosen).is_some()
+                {
+                    self.draft = Some((chosen.clone(), text));
                 }
             }
             Message::Submit => return self.submit(selection, themes),
