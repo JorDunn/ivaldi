@@ -17,6 +17,7 @@ use iced::widget::{
     Space, column, container, keyed_column, mouse_area, operation, row, scrollable,
 };
 use iced::{Center, Element, Fill, Size, Subscription, Task, window};
+use ivaldi::store::Store;
 use midgard::chrome::{self, ResizeEdge};
 use midgard::live::{self, AppearanceEvent};
 use midgard::theme::{SIZES, TypeRole};
@@ -39,8 +40,13 @@ const PAGE: &str = "page";
 pub fn run() -> iced::Result {
     let theme = live::initial();
     let font = convert::ui_font(&theme);
-    iced::application(
-        move || App::new(theme.clone(), pages::registry(), Arc::new(end_program)),
+    let store = Store::new();
+    let settings = store.clone();
+    let closed = iced::application(
+        move || {
+            let pages = pages::registry(&settings);
+            App::new(theme.clone(), pages, Arc::new(end_program))
+        },
         App::update,
         App::view,
     )
@@ -50,7 +56,13 @@ pub fn run() -> iced::Result {
     .subscription(App::subscription)
     .default_font(font)
     .window(window_settings())
-    .run()
+    .run();
+    // A save that `App::close` did not wait for, because no `Page::left` gave it. The time
+    // limit that started there still runs, and this one is for a window that ended without.
+    if !store.finish(pages::CLOSE_LIMIT) {
+        end_program();
+    }
+    closed
 }
 
 fn window_settings() -> window::Settings {

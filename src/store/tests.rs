@@ -1,0 +1,458 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
+
+use iced::advanced::subscription::into_recipes;
+use iced::futures::executor::block_on;
+use iced::futures::{StreamExt, stream};
+use iced_test::runtime::{Action, task};
+use midgard::theme::{Mode, Preference};
+use serde::Deserialize;
+use tempfile::TempDir;
+
+use super::*;
+
+/// Far longer than any step takes, so that only a step that never comes reaches it.
+const LIMIT: Duration = Duration::from_secs(20);
+
+const PANEL: &str = "\
+# my settings
+[panel] # at the top
+position = \"top\" # or bottom
+height = 30
+
+[dock]
+size = 5 # small
+";
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+struct Panel {
+    position: String,
+    height: u32,
+}
+
+impl Default for Panel {
+    fn default() -> Self {
+        Self {
+            position: "left".to_owned(),
+            height: 1,
+        }
+    }
+}
+
+fn panel(position: &str, height: u32) -> Panel {
+    Panel {
+        position: position.to_owned(),
+        height,
+    }
+}
+
+/// A page without a window: its tasks and subscriptions run on threads of their own, as
+/// iced runs them, and their events come back to the test's thread.
+struct Page<F: File> {
+    followed: Followed<F>,
+    events: Receiver<Event<F::Value>>,
+    out: Sender<Event<F::Value>>,
+}
+
+impl<F: File> Page<F> {
+    /// A page that is open and was given the settings.
+    fn open(followed: Followed<F>) -> Self {
+        let mut page = Self::closed(followed);
+        page.follow();
+        page.until(|page| page.value().is_some());
+        page
+    }
+
+    fn closed(followed: Followed<F>) -> Self {
+        let (out, events) = channel();
+        Self {
+            followed,
+            events,
+            out,
+        }
+    }
+
+    fn follow(&self) {
+        for recipe in into_recipes(self.followed.events()) {
+            let out = self.out.clone();
+            let mut events = recipe.stream(stream::pending().boxed());
+            thread::spawn(move || {
+                while let Some(event) = block_on(events.next()) {
+                    if out.send(event).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    }
+
+    fn run(&self, save: Task<Event<F::Value>>) {
+        let out = self.out.clone();
+        let mut actions = task::into_stream(save).expect("a save gives a task");
+        thread::spawn(move || {
+            while let Some(action) = block_on(actions.next()) {
+                if let Action::Output(event) = action {
+                    let _ = out.send(event);
+                }
+            }
+        });
+    }
+
+    /// Takes one event in. Panics when none comes by `end`.
+    fn step(&mut self, end: Instant) {
+        let event = self
+            .events
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+            .expect("the event comes in time");
+        self.followed.update(event);
+    }
+
+    fn until(&mut self, done: impl Fn(&Followed<F>) -> bool) {
+        let end = Instant::now() + LIMIT;
+        while !done(&self.followed) {
+            self.step(end);
+        }
+    }
+
+    fn until_saved(&mut self) {
+        self.until(|followed| followed.saving == 0);
+    }
+
+    fn error(&self) -> String {
+        self.followed
+            .error()
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    }
+}
+
+/// A settings folder with these files in it.
+fn folder(files: &[(&str, &str)]) -> (TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        fs::write(dir.path().join(name), text).unwrap();
+    }
+    let store = Store::in_dir(dir.path());
+    (dir, store)
+}
+
+fn config(dir: &TempDir) -> PathBuf {
+    dir.path().join("config.toml")
+}
+
+fn theme(dir: &TempDir) -> PathBuf {
+    dir.path().join("theme.toml")
+}
+
+fn read(path: impl AsRef<Path>) -> String {
+    fs::read_to_string(path).unwrap()
+}
+
+/// Makes the store's thread wait until the sender is dropped.
+fn hold(store: &Store) -> Sender<()> {
+    let (release, held) = channel::<()>();
+    drop(store.ask(move |_| held.recv().is_ok()));
+    release
+}
+
+#[test]
+fn a_table_is_loaded_and_a_save_changes_only_the_given_keys() {
+    let (dir, store) = folder(&[("config.toml", PANEL)]);
+    let mut page = Page::open(store.table::<Panel>("panel"));
+    assert_eq!(page.followed.value(), Some(&panel("top", 30)));
+
+    let save = page
+        .followed
+        .save(panel("bottom", 30), |edit| edit.set("position", "bottom"));
+    page.run(save);
+    page.until_saved();
+
+    assert_eq!(page.followed.value(), Some(&panel("bottom", 30)));
+    assert_eq!(page.error(), "");
+    let wanted = PANEL.replace("\"top\" #", "\"bottom\" #");
+    assert_eq!(read(config(&dir)), wanted);
+}
+
+#[test]
+fn a_choice_is_saved_without_undoing_what_another_program_changed() {
+    let text = "schema = 2 # mine\ntheme = \"index\"\nmode = \"auto\"\nreduce_motion = \"off\"\n";
+    let (dir, store) = folder(&[("theme.toml", text)]);
+    let mut page = Page::closed(store.selection());
+    page.follow();
+    page.until(|page| page.value().is_some());
+
+    // The page has not heard of this yet.
+    fs::write(theme(&dir), text.replace("index", "classic")).unwrap();
+    let save = page
+        .followed
+        .save(|choice| choice.mode = Preference::Fixed(Mode::Dark));
+    page.run(save);
+    page.until_saved();
+
+    let wanted = text.replace("index", "classic").replace("auto", "dark");
+    assert_eq!(read(theme(&dir)), wanted);
+    let shown = page.followed.value().unwrap();
+    assert_eq!(shown.theme, "classic");
+    assert_eq!(shown.mode, Preference::Fixed(Mode::Dark));
+}
+
+#[test]
+fn a_control_shows_the_new_value_at_once_and_the_real_one_after_a_failed_save() {
+    // `position` is a table here, so the page's change cannot be made.
+    let text = "[panel]\nheight = 30\n[panel.colors]\nback = 1\n";
+    let (dir, store) = folder(&[("config.toml", text)]);
+    let mut page = Page::open(store.table::<Panel>("panel"));
+    let save = page
+        .followed
+        .save(panel("left", 7), |edit| edit.set("colors", 7));
+    assert_eq!(page.followed.value(), Some(&panel("left", 7)));
+    page.run(save);
+    page.until_saved();
+
+    assert_eq!(page.followed.value(), Some(&panel("left", 30)));
+    assert!(matches!(page.followed.error(), Some(Error::Save(_))));
+    assert!(
+        page.error().contains("config.toml: cannot change colors"),
+        "{}",
+        page.error()
+    );
+    assert_eq!(read(config(&dir)), text);
+
+    page.followed.dismiss();
+    assert_eq!(page.error(), "");
+}
+
+#[test]
+fn a_failed_save_of_the_choice_gives_the_real_one_back() {
+    let (dir, store) = folder(&[("theme.toml", "mode = \"dark\"\n")]);
+    let mut page = Page::open(store.selection());
+    let save = page.followed.save(|choice| {
+        choice.theme = "Not An Id".to_owned();
+    });
+    page.run(save);
+    page.until_saved();
+    assert_eq!(page.followed.value().unwrap().theme, "index");
+    assert!(matches!(page.followed.error(), Some(Error::Save(_))));
+    assert_eq!(read(theme(&dir)), "mode = \"dark\"\n");
+}
+
+#[test]
+fn a_file_that_does_not_parse_is_an_error_until_it_is_mended() {
+    let (dir, store) = folder(&[("config.toml", "[panel\n")]);
+    let mut page = Page::open(store.table::<Panel>("panel"));
+    assert_eq!(page.followed.value(), Some(&Panel::default()));
+    assert!(matches!(page.followed.error(), Some(Error::Load(_))));
+    assert!(page.error().contains("config.toml:1"), "{}", page.error());
+
+    // The settings are the ones that the page shows already.
+    fs::write(config(&dir), "[panel]\nheight = 1\n").unwrap();
+    page.until(|page| page.error().is_none());
+    assert_eq!(page.followed.value(), Some(&Panel::default()));
+}
+
+#[test]
+fn a_file_that_breaks_keeps_the_last_settings_also_after_a_save_that_it_fails() {
+    let (dir, store) = folder(&[("config.toml", PANEL)]);
+    let mut page = Page::open(store.table::<Panel>("panel"));
+    fs::write(config(&dir), "[panel\n").unwrap();
+    page.until(|page| page.error().is_some());
+    assert_eq!(page.followed.value(), Some(&panel("top", 30)));
+
+    let save = page
+        .followed
+        .save(panel("top", 9), |edit| edit.set("height", 9));
+    page.run(save);
+    page.until_saved();
+    assert_eq!(page.followed.value(), Some(&panel("top", 30)));
+    assert!(matches!(page.followed.error(), Some(Error::Save(_))));
+    assert_eq!(read(config(&dir)), "[panel\n");
+}
+
+#[test]
+fn a_choice_that_does_not_parse_is_an_error_until_it_is_mended() {
+    let (dir, store) = folder(&[("theme.toml", "mode = [\n")]);
+    let mut page = Page::open(store.selection());
+    let error = page.error();
+    assert!(error.contains("theme.toml: ") && error.contains("line 1"));
+    assert_eq!(error.lines().count(), 1, "{error}");
+    fs::write(theme(&dir), "mode = \"auto\"\n").unwrap();
+    page.until(|page| page.error().is_none());
+}
+
+#[test]
+fn quick_saves_land_in_order_and_the_control_never_shows_an_older_value() {
+    let (dir, store) = folder(&[("config.toml", PANEL)]);
+    let mut page = Page::open(store.table::<Panel>("panel"));
+    for height in 100..=140 {
+        let save = page.followed.save(panel("top", height), move |edit| {
+            // The first ones are the slowest.
+            thread::sleep(Duration::from_millis(u64::from(140 - height) / 4));
+            edit.set("height", height)
+        });
+        page.run(save);
+    }
+    let end = Instant::now() + LIMIT;
+    while page.followed.saving > 0 {
+        assert_eq!(page.followed.value(), Some(&panel("top", 140)));
+        page.step(end);
+    }
+    assert_eq!(read(config(&dir)), PANEL.replace("30", "140"));
+    // What the file watcher makes of the saves arrives now.
+    let quiet = Instant::now() + Duration::from_millis(600);
+    while let Ok(event) = page
+        .events
+        .recv_timeout(quiet.saturating_duration_since(Instant::now()))
+    {
+        page.followed.update(event);
+        assert_eq!(page.followed.value(), Some(&panel("top", 140)));
+    }
+}
+
+#[test]
+fn news_from_before_a_save_does_not_move_the_control_back() {
+    let (_dir, store) = folder(&[("config.toml", PANEL)]);
+    let mut page = Page::open(store.table::<Panel>("panel"));
+    let file = page.followed.file.clone();
+    // Read now, and delivered after the save.
+    let late = block_on(store.ask(move |worker| worker.read(&file))).unwrap();
+    let save = page
+        .followed
+        .save(panel("top", 50), |edit| edit.set("height", 50));
+    page.run(save);
+    page.until_saved();
+    page.followed.update(Event(News::Read(late)));
+    assert_eq!(page.followed.value(), Some(&panel("top", 50)));
+}
+
+#[test]
+fn a_failed_save_stays_visible_when_a_later_one_in_the_row_works() {
+    let (_dir, store) = folder(&[("config.toml", PANEL)]);
+    let mut page = Page::open(store.table::<Panel>("panel"));
+    let bad = page
+        .followed
+        .save(panel("top", 1), |edit| edit.set("not a key", 1));
+    let good = page
+        .followed
+        .save(panel("top", 2), |edit| edit.set("height", 2));
+    page.run(bad);
+    page.run(good);
+    page.until_saved();
+    assert_eq!(page.followed.value(), Some(&panel("top", 2)));
+    assert!(matches!(page.followed.error(), Some(Error::Save(_))));
+
+    let next = page
+        .followed
+        .save(panel("top", 3), |edit| edit.set("height", 3));
+    page.run(next);
+    page.until_saved();
+    assert_eq!(page.error(), "");
+}
+
+#[test]
+fn an_outside_change_to_a_table_reaches_the_page() {
+    let (dir, store) = folder(&[("config.toml", PANEL)]);
+    let mut page = Page::open(store.table::<Panel>("panel"));
+    fs::write(config(&dir), PANEL.replace("30", "44")).unwrap();
+    page.until(|page| page.value() == Some(&panel("top", 44)));
+}
+
+#[test]
+fn an_outside_change_to_the_choice_reaches_the_page() {
+    // The folder does not exist yet.
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("midgard");
+    let mut page = Page::open(Store::in_dir(&dir).selection());
+    assert_eq!(page.followed.value(), Some(&Selection::default()));
+
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("theme.toml"), "reduce_motion = \"off\"\n").unwrap();
+    page.until(|page| page.value().unwrap().reduce_motion == Preference::Fixed(false));
+
+    // An editor that replaces the file.
+    fs::write(dir.join("new"), "mode = \"light\"\n").unwrap();
+    fs::rename(dir.join("new"), dir.join("theme.toml")).unwrap();
+    let light = Selection {
+        mode: Preference::Fixed(Mode::Light),
+        ..Selection::default()
+    };
+    page.until(|page| page.value() == Some(&light));
+}
+
+#[test]
+fn a_save_that_another_program_undoes_is_followed_back() {
+    let old = "theme = \"index\"\nmode = \"light\"\nreduce_motion = \"off\"\n";
+    let (dir, store) = folder(&[("theme.toml", old), ("config.toml", PANEL)]);
+    let mut choice = Page::open(store.selection());
+    let mut table = Page::open(store.table::<Panel>("panel"));
+    let save = choice
+        .followed
+        .save(|choice| choice.mode = Preference::Fixed(Mode::Dark));
+    choice.run(save);
+    choice.until_saved();
+    let save = table
+        .followed
+        .save(panel("top", 2), |edit| edit.set("height", 2));
+    table.run(save);
+    table.until_saved();
+    fs::write(theme(&dir), old).unwrap();
+    fs::write(config(&dir), PANEL).unwrap();
+    choice.until(|page| page.value().unwrap().mode == Preference::Fixed(Mode::Light));
+    table.until(|page| page.value() == Some(&panel("top", 30)));
+}
+
+#[test]
+fn the_calling_thread_never_waits_for_a_file() {
+    let (dir, store) = folder(&[("config.toml", PANEL)]);
+    let release = hold(&store);
+    // Each of these returns while the thread that does the file work is held.
+    let mut page = Page::closed(store.table::<Panel>("panel"));
+    page.follow();
+    let save = page
+        .followed
+        .save(panel("top", 2), |edit| edit.set("height", 2));
+    page.run(save);
+    assert_eq!(page.followed.value(), Some(&panel("top", 2)));
+    assert_eq!(read(config(&dir)), PANEL);
+    drop(release);
+    page.until_saved();
+    assert_eq!(read(config(&dir)), PANEL.replace("30", "2"));
+}
+
+#[test]
+fn a_save_that_panics_fails_alone() {
+    let (dir, store) = folder(&[("config.toml", PANEL)]);
+    let mut page = Page::open(store.table::<Panel>("panel"));
+    let bad = page
+        .followed
+        .save(panel("top", 1), |_| panic!("a test page's save fails"));
+    page.run(bad);
+    page.until_saved();
+    assert!(matches!(page.followed.error(), Some(Error::Save(_))));
+    assert_eq!(page.followed.value(), Some(&panel("top", 30)));
+    let good = page
+        .followed
+        .save(panel("top", 2), |edit| edit.set("height", 2));
+    page.run(good);
+    page.until_saved();
+    assert_eq!(read(config(&dir)), PANEL.replace("30", "2"));
+}
+
+#[test]
+fn the_end_of_the_program_waits_for_saves_but_not_for_ever() {
+    let (dir, store) = folder(&[("config.toml", PANEL)]);
+    let mut page = Page::closed(store.table::<Panel>("panel"));
+    let release = hold(&store);
+    // The page is gone, and with it the task.
+    drop(
+        page.followed
+            .save(panel("top", 2), |edit| edit.set("height", 2)),
+    );
+    assert!(!store.finish(Duration::from_millis(20)));
+    assert_eq!(read(config(&dir)), PANEL);
+    drop(release);
+    assert!(store.finish(LIMIT));
+    assert_eq!(read(config(&dir)), PANEL.replace("30", "2"));
+}

@@ -3,6 +3,7 @@
 
 mod check_page;
 mod focus;
+mod notice;
 mod pages;
 mod window;
 

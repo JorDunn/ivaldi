@@ -5,6 +5,10 @@
 //! 1. Write the page in a module of its own under `src/pages/` and implement [`Page`].
 //! 2. Declare the module here and add one [`entry`] to [`registry`].
 //!
+//! A page loads, saves and follows settings through the [`store`](ivaldi::store), whose
+//! documentation has an example, and shows what failed with
+//! [`notice::failure`](crate::notice::failure).
+//!
 //! The window lists the page, finds it in a search, draws its title and scrolls it. A page
 //! knows nothing about the window, and the window knows nothing about any one page.
 
@@ -15,11 +19,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iced::{Element, Subscription, Task};
+use ivaldi::store::Store;
 use midgard::{Icon, Theme};
 
 /// Every page, in the order of the list. The first one is open when the window opens.
-pub fn registry() -> Vec<Entry> {
-    vec![entry(about::About)]
+pub fn registry(store: &Store) -> Vec<Entry> {
+    vec![entry(about::About::new(store))]
 }
 
 /// How long a closing window waits for the tasks of [`Page::left`].
@@ -67,7 +72,8 @@ pub trait Page: 'static {
     /// left before that still runs. It runs this method once: a second request to close
     /// does nothing. Meanwhile the controls of the page do nothing. It does not wait for
     /// a task that [`update`](Page::update) returns, so put all the work, such as a save,
-    /// in the task returned here.
+    /// in the task returned here. A save through the [`store`](ivaldi::store) needs
+    /// nothing here: the program waits for it, within the same limit.
     ///
     /// The wait has a limit: [`CLOSE_LIMIT`] (5 seconds) after the window gets the
     /// request, the program ends, and all work that still runs is cut off. The limit
