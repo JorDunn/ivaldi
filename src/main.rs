@@ -2,6 +2,7 @@
 //! needs no display.
 
 mod check_page;
+mod file_picker;
 mod focus;
 mod notice;
 mod pages;

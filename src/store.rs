@@ -121,6 +121,7 @@ pub struct Store {
     place: Config,
     /// The thread that tells the desktop's color scheme of a new mode.
     color_scheme: mpsc::Sender<Scheme>,
+    page_dirs: Arc<[PathBuf]>,
 }
 
 type ColorScheme = Box<dyn Fn(&Selection) + Send>;
@@ -159,6 +160,7 @@ impl Store {
 
     fn start(files: Files, write: ColorScheme) -> Self {
         let place = files.config.clone();
+        let page_dirs = files.env.data_search_dirs("pages").into();
         let (jobs, queue) = mpsc::channel::<Job>();
         let mut worker = Worker { files, reads: 0 };
         // The thread ends when the last clone of the store is gone. If it cannot start,
@@ -182,6 +184,7 @@ impl Store {
             jobs,
             place,
             color_scheme,
+            page_dirs,
         }
     }
 
@@ -204,6 +207,12 @@ impl Store {
     /// The installed themes.
     pub fn themes(&self) -> Followed<Themes> {
         Followed::new(self.clone(), Themes)
+    }
+
+    /// The folders where apps install their page files, in search order: the user's, then
+    /// the system's. They may not exist.
+    pub fn page_dirs(&self) -> &[PathBuf] {
+        &self.page_dirs
     }
 
     /// Waits until all saves that were asked for have ended, and the desktop's color

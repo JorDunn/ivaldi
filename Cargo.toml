@@ -34,7 +34,9 @@ iced = { version = "0.14", default-features = false, features = [
 libmidgard = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0", features = ["live"] }
 midgard-config = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0", features = ["watch", "write"] }
 serde = "1"
-toml = { version = "1.2", default-features = false, features = ["parse", "std"] }
+toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
+# D-Bus, on tokio as in libmidgard: the desktop's file picker.
+zbus = { version = "5.19", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
 assert_cmd = "2"

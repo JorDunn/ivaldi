@@ -58,7 +58,7 @@ app.
 
 ## The page
 
-A page file is a TOML file in UTF-8. These keys are at the top, before the first
+A page file is a TOML file in UTF-8, of 128 KiB or less. These keys are at the top, before the first
 `[[section]]`:
 
 | Key | Type | Required | Meaning |
@@ -269,7 +269,8 @@ list is saved as `[]`, which is not the same as unset.
   key. `ivaldi` never saves an empty string.
 - **A value that does not fit is not repaired.** It may have the wrong type, be out of
   range, or not be in `choices`. `ivaldi` shows that it does not fit, and leaves it in the
-  file until the user changes that control. In a `list`, entries that are not in `choices`
+  file until the user changes that control. Typed text that does not fit is not saved: it
+  stays in the field with the reason, until the user corrects it or opens another page. In a `list`, entries that are not in `choices`
   are shown and kept until the user removes them. An integer fits a `decimal`.
 - **A failed save shows a message**, and the control returns to the value in the file.
 
@@ -298,7 +299,9 @@ merged. If the first one is invalid or has a newer `schema`, the later one is no
 its place. To try a
 changed page, put a copy in the user folder.
 
-A page file never replaces a page that is built into `ivaldi`, whatever its name is.
+A page file never replaces a page that is built into `ivaldi`, whatever its name is. In the
+page list, the pages of page files come after the built-in ones, in the order of their
+titles.
 
 ## Versions and unknown keys
 
@@ -312,8 +315,8 @@ A page file never replaces a page that is built into `ivaldi`, whatever its name
 | No `schema`, or one that is not an integer of 1 or more | The file is invalid |
 | An unknown key, in any table | The file is invalid. The known schemas have no such key, so it is a mistake |
 
-An invalid file is not loaded, not even in part. `ivaldi` reports the reason, and the other
-pages still work.
+An invalid file is not loaded, not even in part, and the other pages still work. `ivaldi`
+reports the reason on stderr, and on a page **Page files** at the end of the page list.
 
 An app should use the lowest `schema` that has what its page needs.
 
