@@ -5,6 +5,7 @@ use std::sync::{Mutex, mpsc as std_mpsc};
 
 use iced::futures::StreamExt;
 use iced::futures::executor::block_on;
+use socket2::{Domain, SockAddr, Socket, Type};
 use tempfile::TempDir;
 
 use super::*;
@@ -193,6 +194,30 @@ fn a_niri_that_hangs_or_is_slow_is_not_waited_for() {
     });
     let error = ask(&ends, PATIENCE).unwrap_err();
     assert!(error.contains("closed"), "{error}");
+}
+
+#[test]
+fn a_niri_that_accepts_nothing_is_not_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("niri.sock");
+    let address = SockAddr::unix(&path).unwrap();
+    let full = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+    full.bind(&address).unwrap();
+    full.listen(0).unwrap();
+    // Until the system takes no more, without waiting for it.
+    let mut waiting = Vec::new();
+    loop {
+        let next = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        next.set_nonblocking(true).unwrap();
+        if next.connect(&address).is_err() {
+            break;
+        }
+        waiting.push(next);
+    }
+    let (done, wait) = std_mpsc::channel();
+    thread::spawn(move || done.send(ask(&path, Duration::from_millis(100))));
+    let answer = wait.recv_timeout(PATIENCE).expect("the wait has a limit");
+    assert_eq!(answer.unwrap_err(), "it does not answer");
 }
 
 #[test]

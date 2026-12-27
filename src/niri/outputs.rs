@@ -11,6 +11,7 @@
 mod tests;
 
 use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use std::time::{Duration, Instant};
 use iced::futures::channel::mpsc;
 use midgard_config::niri::Mode;
 use niri_ipc::{Reply, Request, Response};
+use socket2::{Domain, SockAddr, Socket, Type};
 
 use super::Places;
 
@@ -160,10 +162,13 @@ fn ask(socket: &Path, limit: Duration) -> Answer {
 /// same without a time limit.
 fn exchange(socket: &Path, limit: Duration) -> io::Result<Vec<u8>> {
     let end = Instant::now() + limit;
-    let mut stream = UnixStream::connect(socket)?;
+    // The limit comes before the connection: that waits too, while niri accepts none.
+    let connection = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+    connection.set_write_timeout(Some(limit))?;
+    connection.connect(&SockAddr::unix(socket)?)?;
+    let mut stream = UnixStream::from(OwnedFd::from(connection));
     let mut question = serde_json::to_vec(&Request::Outputs)?;
     question.push(b'\n');
-    stream.set_write_timeout(Some(limit))?;
     stream.write_all(&question)?;
     let mut answer = Vec::new();
     let mut part = [0; 16 * 1024];

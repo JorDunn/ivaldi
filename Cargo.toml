@@ -44,6 +44,8 @@ niri-ipc = "=26.4.0"
 serde = "1"
 # As niri writes its IPC.
 serde_json = "1"
+# A time limit for connecting to niri's socket, which the standard library does not have.
+socket2 = "0.6"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
 # D-Bus, on tokio as in libmidgard: the desktop's file picker.
 zbus = { version = "5.19", default-features = false, features = ["tokio"] }
