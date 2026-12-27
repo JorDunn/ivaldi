@@ -1,15 +1,17 @@
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use iced::advanced::clipboard;
 use iced::futures::StreamExt;
+use iced::futures::channel::oneshot;
 use iced::futures::executor::block_on;
 use iced::widget::button;
 use iced::{Event, Font, Pixels, mouse};
 use iced_test::core::renderer::{Headless, Style};
 use iced_test::runtime::user_interface::{Cache, UserInterface};
-use iced_test::runtime::{Action, task};
+use iced_test::runtime::{Action, task, window as window_task};
 use iced_test::simulator;
 use midgard::theme::Mode;
 
@@ -58,6 +60,57 @@ impl Page for TestPage {
     }
 }
 
+/// Makes the task that a [`LeavingPage`] returns when it is left.
+type Last = fn() -> Task<&'static str>;
+
+/// A page that has work to finish when it is left.
+struct LeavingPage {
+    title: &'static str,
+    log: Log,
+    last: Last,
+}
+
+impl Page for LeavingPage {
+    type Message = &'static str;
+
+    fn title(&self) -> &str {
+        self.title
+    }
+
+    fn left(&mut self) -> Task<Self::Message> {
+        self.log.borrow_mut().push(format!("{} left", self.title));
+        (self.last)()
+    }
+
+    fn update(&mut self, message: Self::Message) -> Task<Self::Message> {
+        self.log
+            .borrow_mut()
+            .push(format!("{} got {message}", self.title));
+        Task::none()
+    }
+
+    fn view<'a>(&'a self, _theme: &'a Theme) -> Element<'a, Self::Message> {
+        Space::new().into()
+    }
+}
+
+/// A save that takes a moment, so that a window that does not wait for it closes first.
+fn slow_save() -> Task<&'static str> {
+    Task::future(async {
+        let (done, wait) = oneshot::channel();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            let _ = done.send(());
+        });
+        let _ = wait.await;
+        "saved"
+    })
+}
+
+fn hanging_save() -> Task<&'static str> {
+    Task::future(std::future::pending())
+}
+
 /// The window without a display. It runs widget operations and messages, and keeps the
 /// window actions in `window_actions`.
 struct Harness {
@@ -66,6 +119,8 @@ struct Harness {
     cache: Cache,
     renderer: iced::Renderer,
     window_actions: usize,
+    window: window::Id,
+    closed: bool,
 }
 
 impl Harness {
@@ -100,6 +155,8 @@ impl Harness {
             cache: Cache::default(),
             renderer,
             window_actions: 0,
+            window: window::Id::unique(),
+            closed: false,
         };
         harness.run(opened);
         harness
@@ -128,7 +185,11 @@ impl Harness {
         let Some(mut actions) = task::into_stream(task) else {
             return;
         };
-        while let Some(action) = block_on(actions.next()) {
+        // Nothing runs after the window is closed, as in the program.
+        while !self.closed {
+            let Some(action) = block_on(actions.next()) else {
+                break;
+            };
             match action {
                 Action::Output(message) => self.send(message),
                 Action::Widget(operation) => self.with_ui(|ui, renderer| {
@@ -142,6 +203,15 @@ impl Harness {
                         }
                     }
                 }),
+                Action::Window(window_task::Action::GetLatest(reply)) => {
+                    let _ = reply.send(Some(self.window));
+                }
+                Action::Window(window_task::Action::Close(id)) => {
+                    assert_eq!(id, self.window);
+                    self.window_actions += 1;
+                    self.log.borrow_mut().push("closed".to_owned());
+                    self.closed = true;
+                }
                 Action::Window(_) => self.window_actions += 1,
                 _ => {}
             }
@@ -214,6 +284,20 @@ impl Harness {
                 iced::Color::TRANSPARENT,
             )
         })
+    }
+
+    /// A window with two pages that have work to finish. The first one is open.
+    fn leaving(last: Last) -> Self {
+        let log = Log::default();
+        let page = |title| {
+            entry(LeavingPage {
+                title,
+                log: log.clone(),
+                last,
+            })
+        };
+        let pages = vec![page("Displays"), page("Sound")];
+        Self::with_pages(Theme::default(), pages, log.clone())
     }
 
     fn listed(&self) -> Vec<&str> {
@@ -418,4 +502,57 @@ fn about_is_the_first_page_and_shows_the_version_and_the_theme() {
     for shown in [env!("CARGO_PKG_VERSION"), theme.name.as_str(), "Dark"] {
         assert!(ui.find(shown).is_ok(), "{shown} is not on the page");
     }
+}
+
+#[test]
+fn leaving_a_page_tells_it_and_the_messages_of_its_task_still_reach_it() {
+    let mut harness = Harness::leaving(slow_save);
+    harness.send(Message::Open(1));
+    assert_eq!(harness.log(), ["Displays left", "Displays got saved"]);
+    harness.send(Message::Open(0));
+    assert_eq!(harness.log(), ["Sound left", "Sound got saved"]);
+}
+
+#[test]
+fn opening_the_open_page_does_not_leave_it() {
+    let mut harness = Harness::leaving(slow_save);
+    harness.send(Message::Open(0));
+    assert_eq!(harness.log(), [""; 0]);
+}
+
+#[test]
+fn closing_leaves_the_open_page_and_waits_for_its_task() {
+    let mut harness = Harness::leaving(slow_save);
+    harness.app.close_limit = Duration::from_secs(60);
+    harness.send(Message::Close);
+    assert_eq!(
+        harness.log(),
+        ["Displays left", "Displays got saved", "closed"]
+    );
+}
+
+#[test]
+fn a_task_that_hangs_cannot_keep_the_window_open() {
+    let mut harness = Harness::leaving(hanging_save);
+    harness.app.close_limit = Duration::from_millis(10);
+    harness.send(Message::Close);
+    assert_eq!(harness.log(), ["Displays left", "closed"]);
+}
+
+#[test]
+fn a_window_that_is_closing_does_not_leave_a_page_again() {
+    let mut harness = Harness::leaving(hanging_save);
+    // The first request, with its task still running.
+    let _waiting = harness.app.update(Message::Close);
+    assert_eq!(harness.log(), ["Displays left"]);
+    harness.send(Message::Close);
+    harness.send(Message::Open(1));
+    assert_eq!(harness.app.open, 0);
+    assert_eq!(harness.log(), [""; 0]);
+    assert!(!harness.closed);
+}
+
+#[test]
+fn the_compositors_close_request_is_left_to_the_app() {
+    assert!(!window_settings().exit_on_close_request);
 }

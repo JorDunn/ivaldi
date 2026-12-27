@@ -6,7 +6,10 @@
 mod tests;
 
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
+use iced::futures::channel::oneshot;
 use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{
@@ -44,12 +47,19 @@ pub fn run() -> iced::Result {
     .style(|_, theme| chrome::transparent_clear(theme))
     .subscription(App::subscription)
     .default_font(font)
-    .window(window::Settings {
+    .window(window_settings())
+    .run()
+}
+
+fn window_settings() -> window::Settings {
+    window::Settings {
         // Room for the list beside the narrowest pane.
         min_size: Some(Size::new(
             SIZES.window_sidebar + SIZES.pane_min_width + 3.0 * SIZES.island_gap,
             SIZES.window_header + SIZES.pane_min_width + SIZES.island_gap,
         )),
+        // The open page is told first: see `App::close`.
+        exit_on_close_request: false,
         // niri draws no title bar, so the window draws its own.
         decorations: false,
         transparent: true,
@@ -59,8 +69,7 @@ pub fn run() -> iced::Result {
             ..Default::default()
         },
         ..Default::default()
-    })
-    .run()
+    }
 }
 
 struct App {
@@ -69,6 +78,10 @@ struct App {
     /// The index in `pages` of the page on screen.
     open: usize,
     search: String,
+    /// How long the window waits for the page's last task.
+    close_limit: Duration,
+    /// The window was asked to close and waits for the open page.
+    closing: bool,
 }
 
 #[derive(Clone)]
@@ -88,7 +101,10 @@ enum Message {
     Move,
     Resize(ResizeEdge),
     ToggleMaximize,
+    /// The close button, or the compositor's request.
     Close,
+    /// The open page is done, or its time is up.
+    Closed,
 }
 
 impl App {
@@ -98,6 +114,8 @@ impl App {
             pages,
             open: 0,
             search: String::new(),
+            close_limit: pages::CLOSE_LIMIT,
+            closing: false,
         };
         let opened = app.open(0);
         (app, opened)
@@ -120,8 +138,12 @@ impl App {
             }
             Message::FocusNext => return operation::focus_next(),
             Message::FocusPrevious => return operation::focus_previous(),
-            Message::Open(index) if index == self.open => {}
-            Message::Open(index) => return self.open(index),
+            // A closing window has left its page, so it stays on that one.
+            Message::Open(index) if index == self.open || self.closing => {}
+            Message::Open(index) => {
+                let left = self.leave();
+                return Task::batch([left, self.open(index)]);
+            }
             Message::Page(index, message) => {
                 return self.pages[index]
                     .update(message)
@@ -133,7 +155,9 @@ impl App {
                     .and_then(move |id| window::drag_resize(id, edge.direction()));
             }
             Message::ToggleMaximize => return window::latest().and_then(window::toggle_maximize),
-            Message::Close => return window::latest().and_then(window::close),
+            Message::Close if self.closing => {}
+            Message::Close => return self.close(),
+            Message::Closed => return window::latest().and_then(window::close),
         }
         Task::none()
     }
@@ -145,6 +169,33 @@ impl App {
             .map(move |message| Message::Page(index, message))
     }
 
+    /// Tells the open page that the user leaves it.
+    fn leave(&mut self) -> Task<Message> {
+        let index = self.open;
+        self.pages[index]
+            .left()
+            .map(move |message| Message::Page(index, message))
+    }
+
+    /// Leaves the open page, and closes the window when the page's task ends or the time
+    /// limit passes, whichever is first.
+    fn close(&mut self) -> Task<Message> {
+        self.closing = true;
+        let left = self.leave().chain(Task::done(Message::Closed));
+        let limit = self.close_limit;
+        // A thread and not an async timer, so that no executor has to drive it.
+        let late = Task::future(async move {
+            let (up, wait) = oneshot::channel();
+            thread::spawn(move || {
+                thread::sleep(limit);
+                let _ = up.send(());
+            });
+            let _ = wait.await;
+            Message::Closed
+        });
+        Task::batch([left, late])
+    }
+
     fn subscription(&self) -> Subscription<Message> {
         let page = self.pages[self.open]
             .subscription()
@@ -152,6 +203,7 @@ impl App {
             .map(|(index, message)| Message::Page(index, message));
         Subscription::batch([
             live::subscription().map(Message::Appearance),
+            window::close_requests().map(|_| Message::Close),
             // Only the presses that no widget took.
             keyboard::listen().filter_map(shortcut),
             page,
