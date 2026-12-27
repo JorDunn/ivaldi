@@ -11,6 +11,7 @@ systemd-networkd and no NetworkManager. The printers page is built on these answ
 | Does CUPS find it with systemd-resolved multicast DNS and no Avahi? | No. |
 | Do the two conflict? | Yes, when resolved answers on the link: the host is renamed. |
 | What adds it without a driver? | `lpadmin -m everywhere`, or `addPrinter(..., ppdname="everywhere")`. |
+| What if the user has already printed to it? | A temporary queue has its name. Delete it first, unless it has jobs. |
 | Who may add it? | CUPS administrators (`wheel` on Arch). Others can only make a temporary queue. |
 
 ## Test setup
@@ -341,7 +342,14 @@ lpstat -W completed -o both
 ```sh
 for resolved in yes yes yes resolve default no; do
   ./set-state.sh on "$resolved" on && ./vm.sh client sh -s <exp3.sh
+  if [ "$resolved" = yes ]; then
+    ./vm.sh printer 'resolvectl flush-caches
+      timeout 10 avahi-resolve -4 -n client.local
+      timeout 10 avahi-resolve -4 -n client-2.local'
+  fi
 done
+./set-state.sh on yes on && ./vm.sh client 'systemctl restart systemd-resolved; sleep 10
+  journalctl -b -u systemd-resolved --no-pager | grep "another mDNS"'
 ```
 
 `default` is what Arch does with no configuration: resolved has multicast DNS on globally,
@@ -357,9 +365,9 @@ Result: **they conflict.** Both daemons bind UDP port 5353.
 | `no` | Neither | Kept | 10/10 |
 
 With `yes`, resolved and Avahi both answer for `client.local`. Avahi takes the other answer
-for another host and renames itself, on every boot tried (seven). From `printer`, both
-`client.local` and `client-2.local` then resolve to the client. The other settings kept the
-name on every boot tried. Restarting resolved after Avahi also logs
+for another host and renames itself, on all three boots with `yes` in the loop. From
+`printer`, both `client.local` and `client-2.local` then resolve to the client. The other
+settings kept the name. Restarting resolved while Avahi runs also logs
 `There appears to be another mDNS responder running`. Adding and printing still worked.
 
 ## Experiment 4: adding the printer without a driver
@@ -447,6 +455,8 @@ lp -d byhelper "$page"
 echo '--- temporary queue'
 python3 /usr/local/bin/create_local.py temporary "$uri"; sleep 5
 lpstat -v temporary; lpoptions -p temporary | grep -o 'printer-is-temporary=[a-z]*'
+lp -d temporary "$page"; sleep 40
+lpstat -W completed -o temporary
 lpadmin -p temporary -o printer-is-temporary=false
 systemctl restart cups; sleep 5; lpstat -v temporary
 
@@ -455,6 +465,9 @@ lpadmin -x temporary
 python3 /usr/local/bin/create_local.py temporary "$uri"; date +%T
 for _ in $(seq 18); do sleep 30; lpstat -v temporary >/dev/null 2>&1 || break; done
 date +%T; lpstat -v
+
+echo '--- the option alone, for a name that does not exist'
+lpadmin -p missing -o printer-is-temporary=false; lpstat -v missing; lpadmin -x missing
 ```
 
 ```sh
@@ -464,6 +477,9 @@ date +%T; lpstat -v
 
 Result: **the printer is added with no driver, and the test page prints.** Each job arrived
 as a PDF in the test printer's folder.
+
+Each permanent way below used a name that no queue had. For a name that a temporary queue
+has, see experiment 6.
 
 | Way | Result |
 |---|---|
@@ -535,6 +551,23 @@ runuser -u alice -- python3 /usr/local/bin/create_local.py temporary "$uri"; sle
 runuser -u alice -- setsid -w lpadmin -p temporary -o printer-is-temporary=false </dev/null
 echo "alice keeps it: rc=$?"
 
+echo '=== CUPS-Create-Local-Printer over TCP'
+cat >create.test <<EOF
+{
+  OPERATION CUPS-Create-Local-Printer
+  GROUP operation-attributes-tag
+  ATTR charset attributes-charset utf-8
+  ATTR naturalLanguage attributes-natural-language en
+  ATTR uri printer-uri ipp://localhost/
+  GROUP printer-attributes-tag
+  ATTR name printer-name overtcp
+  ATTR uri device-uri "$uri"
+  STATUS successful-ok
+}
+EOF
+chmod 644 create.test
+runuser -u alice -- ipptool -tv ipp://localhost/ "$PWD/create.test" | grep status
+
 echo '=== bob over TCP instead of the socket'
 runuser -u bob -- setsid -w timeout 30 lpadmin -h localhost:631 -p overtcp -E \
   -v ipp://printer.local:8631/ipp/print -m everywhere </dev/null
@@ -563,6 +596,7 @@ rm /etc/polkit-1/rules.d/49-test-printers.rules
 ```sh
 ./set-state.sh on no on
 ./vm.sh client 'cat >/usr/local/bin/probe.py' <probe.py
+./vm.sh client 'cat >/usr/local/bin/create_local.py' <create_local.py
 ./vm.sh client sh -s <exp5.sh
 ```
 
@@ -591,6 +625,188 @@ Not run: a password prompt from a graphical polkit agent. The machines have no g
 session, so cups-pk-helper's `auth_admin` and `auth_admin_keep` defaults were only seen to
 refuse.
 
+## Experiment 6: adding when a temporary queue has the name
+
+Printing to a discovered printer leaves a temporary queue with the printer's name, so a user
+who has printed once and then adds the printer meets that queue.
+
+Setup: `./set-state.sh on no on`.
+
+`add_printer.py` is the recommended way to add, copied with
+`./vm.sh client 'cat >/usr/local/bin/add_printer.py' <add_printer.py`:
+
+```python
+"""Add a permanent driverless queue. Arguments: NAME DISCOVERED_NAME."""
+
+import sys
+
+import cups
+
+
+def temporary(connection, name):
+    """Say whether the queue is temporary, or None if there is no such queue."""
+    try:
+        found = connection.getPrinterAttributes(
+            name, requested_attributes=["printer-is-temporary"]
+        )
+    except cups.IPPError as error:
+        if error.args[0] != cups.IPP_NOT_FOUND:
+            raise
+        return None
+    return found["printer-is-temporary"]
+
+
+def waiting_jobs(connection, name):
+    """List the unfinished jobs of every user on the queue."""
+    jobs = connection.getJobs(
+        which_jobs="not-completed",
+        my_jobs=False,
+        requested_attributes=["job-id", "job-printer-uri"],
+    )
+    return [
+        number
+        for number, job in jobs.items()
+        if job["job-printer-uri"].rsplit("/", 1)[-1].casefold() == name.casefold()
+    ]
+
+
+def add(connection, name, discovered):
+    device = connection.getDests()[(discovered, None)].options["device-uri"]
+    state = temporary(connection, name)
+    if state is False:
+        sys.exit(f"refused: a queue called {name} already exists")
+    if state:
+        if jobs := waiting_jobs(connection, name):
+            sys.exit(f"refused: jobs {jobs} are waiting on {name}")
+        connection.deletePrinter(name)
+    connection.addPrinter(name, device=device, ppdname="everywhere")
+    connection.enablePrinter(name)
+    connection.acceptJobs(name)
+    if temporary(connection, name) is not False:
+        sys.exit(f"failed: {name} is still temporary")
+    print(f"added {name}")
+
+
+cups.setPasswordCB(lambda prompt: None)
+add(cups.Connection(), *sys.argv[1:])
+```
+
+`exp6.sh`, run in `client`. It takes about 15 minutes, mostly waiting to see which queues
+CUPS removes.
+
+```sh
+#!/bin/sh
+cd /tmp || exit
+name=Midgard_Test_Printer
+page=/usr/share/cups/data/testprint
+temp() { lpoptions -p "$1" | grep -o 'printer-is-temporary=[a-z]*'; }
+print_as_alice() { runuser -u alice -- lp -d "$name" "$@" "$page"; }
+add() { runuser -u bob -- python3 /usr/local/bin/add_printer.py "$@"; }
+reset() { for queue in "$name" Kept; do lpadmin -x "$queue" 2>/dev/null; done; }
+watch() {
+  date +%T
+  for _ in $(seq 13); do sleep 30; lpstat -v "$name" >/dev/null 2>&1 || break; done
+  date +%T; lpstat -v
+}
+
+echo '=== 1: the three calls alone, over a temporary queue'
+reset; print_as_alice; sleep 40; temp "$name"
+runuser -u bob -- python3 - "$name" <<'EOF'
+import sys, cups
+c = cups.Connection()
+device = c.getDests()[(sys.argv[1], None)].options["device-uri"]
+c.addPrinter(sys.argv[1], device=device, ppdname="everywhere")
+c.enablePrinter(sys.argv[1])
+c.acceptJobs(sys.argv[1])
+print("all three calls succeeded")
+EOF
+temp "$name"; watch
+
+echo '=== 2: add_printer.py over an idle temporary queue'
+reset; print_as_alice; sleep 40; temp "$name"
+add "$name" "$name"; temp "$name"; watch
+
+echo '=== 3: add_printer.py while a job waits on the temporary queue'
+reset; print_as_alice; sleep 40
+print_as_alice -o job-hold-until=indefinite
+add "$name" "$name"; echo "rc=$?"
+add Kept "$name"; temp Kept; temp "$name"; lpstat -o "$name"
+
+echo '=== 4: deleting a queue with a waiting job'
+job=$(lpstat -o "$name" | awk 'NR == 1 {sub(/.*-/, "", $1); print $1}')
+lpadmin -x "$name"; lpstat -W all -o "$name"
+ipptool -tv "ipp://localhost/jobs/$job" get-job-attributes.test | grep -E 'status-code|job-state '
+reset
+```
+
+`exp6-sent.sh`, run in `client`, deletes a queue right after a job is sent to it:
+
+```sh
+#!/bin/sh
+name=Midgard_Test_Printer
+runuser -u alice -- lp -d "$name" /usr/share/cups/data/testprint
+lpadmin -x "$name"
+sleep 30
+lpstat -W all -o
+grep 'Unable to queue job' /var/log/cups/error_log | tail -1
+```
+
+```sh
+./vm.sh client 'cat >/usr/local/bin/add_printer.py' <add_printer.py
+./vm.sh client sh -s <exp6.sh
+./vm.sh printer 'ls /var/lib/testprinter | wc -l'
+./vm.sh client sh -s <exp6-sent.sh
+./vm.sh printer 'ls /var/lib/testprinter | wc -l'
+```
+
+Result: **the three calls alone do not add a permanent queue when a temporary one has the
+name.** They change the temporary queue and report success, and CUPS still removes it.
+
+| Case | Result |
+|---|---|
+| 1: `addPrinter`, `enablePrinter`, `acceptJobs` over a temporary queue | All succeed; `printer-is-temporary=true`; queue gone about five minutes later |
+| 2: `add_printer.py` over an idle temporary queue | `printer-is-temporary=false`; queue still there after more than six minutes |
+| 3: `add_printer.py` while a job is held on the temporary queue | Refused, job kept; adding as `Kept` gives a permanent queue and leaves the job |
+| 4: the queue with the held job deleted | The job is gone: `client-error-not-found`, not even in the history |
+| `exp6-sent.sh`: the queue deleted right after `lp` | CUPS logs `Unable to queue job`; the printer's file count did not change |
+
+So deleting the temporary queue loses its unfinished jobs, of every user, with no message to
+them. `add_printer.py` looks for jobs first, but that does not close the gap:
+
+- A job sent between the check and `deletePrinter` is lost, as `exp6-sent.sh` shows.
+- A temporary queue made again between `deletePrinter` and `addPrinter` would be changed,
+  not replaced. This was not reproduced; the last check in the script is there to report it.
+- The waiting job tested was a held one. A job waiting for an unreachable printer was not
+  tried.
+
+## Starting CUPS from its socket
+
+The other experiments enable `cups.service` too. This one shows what `cups.socket` does
+alone.
+
+`socket.sh`, run in `client`:
+
+```sh
+#!/bin/sh
+systemctl is-active cups.socket cups.service cups.path
+runuser -u alice -- lp -d Midgard_Test_Printer /usr/share/cups/data/testprint
+sleep 40
+systemctl is-active cups.service
+lpstat -W completed -o Midgard_Test_Printer
+```
+
+```sh
+./set-state.sh on no on
+./vm.sh client 'systemctl disable cups.service cups.path cups.socket
+  systemctl enable cups.socket; systemctl reboot' || true
+sleep 20; ./wait.sh client; sleep 20
+./vm.sh client sh -s <socket.sh
+./vm.sh client 'systemctl enable cups.service cups.path'
+```
+
+Result: before printing, `cups.socket` was `active` and `cups.service` and `cups.path` were
+`inactive`. `lp` started CUPS, and the job completed.
+
 ## Recommendations
 
 ### Discovery: rely on Avahi
@@ -602,7 +818,7 @@ A printers package needs:
 - **Dependencies:** `cups` (which already pulls in `cups-filters` and `avahi` on Arch),
   `nss-mdns` and `python-pycups`. `cups-browsed` is not needed.
 - **Enabled services:** `avahi-daemon.service` and `cups.socket`. The socket alone was
-  enough: CUPS started when `lp` was run.
+  enough to start CUPS ([Starting CUPS from its socket](#starting-cups-from-its-socket)).
 - **Name resolution:** `mdns_minimal [NOTFOUND=return]` before `resolve` on the `hosts:`
   line of `/etc/nsswitch.conf`.
 - **One multicast DNS responder:** `MulticastDNS=no` for systemd-resolved (`resolve` also
@@ -618,10 +834,18 @@ missing.
   from the network as values, never through a shell.
 - **Find:** `getDests()`, which works for every user. Do not use `getDevices()`, which only
   administrators may call.
-- **Add:** `addPrinter(name, device=uri, ppdname="everywhere")`, then `enablePrinter` and
-  `acceptJobs`. The `uri` is the destination's `device-uri` option from `getDests()`, a
-  `dnssd://` address that names the service and not the host's IP address. Delete the queue
-  if a later step fails.
+- **Add,** as `add_printer.py` in experiment 6 does:
+  1. Read `printer-is-temporary` for the chosen name. If a permanent queue has it, say that
+     the name is taken; `addPrinter` would change that queue.
+  2. If a temporary queue has it, list its unfinished jobs for all users. If there are any,
+     do not delete it: ask the user to wait, or to pick another name. If there are none,
+     `deletePrinter`.
+  3. `addPrinter(name, device=uri, ppdname="everywhere")`, then `enablePrinter` and
+     `acceptJobs`. The `uri` is the destination's `device-uri` option from `getDests()`, a
+     `dnssd://` address that names the service and not the host's IP address.
+  4. Read `printer-is-temporary` again, and report a failure unless it is false.
+- **After a failed step,** delete the queue only if the add made it and it has no jobs.
+  This cleanup was not tried.
 - **Authorisation:** CUPS's own policy. A member of a `SystemGroup` group (`wheel` on Arch)
   adds with no password. For anyone else, show that adding needs an administrator and that
   membership of `wheel` allows it, and that printing to a discovered printer works without
