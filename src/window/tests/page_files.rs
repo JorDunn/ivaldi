@@ -14,10 +14,10 @@ use super::*;
 use crate::focus::focus_in;
 
 /// Far longer than any step takes, so that only a step that never comes reaches it.
-const LIMIT: Duration = Duration::from_secs(20);
+pub(super) const LIMIT: Duration = Duration::from_secs(20);
 
 /// Room for a whole page.
-const TALL: Size = Size::new(1000.0, 4000.0);
+pub(super) const TALL: Size = Size::new(1000.0, 4000.0);
 
 /// The folders for page files of [`Store::in_dir`]: the user's and the system's.
 const USER: &str = "xdg-data-home/midgard/pages";
@@ -52,10 +52,10 @@ fn small(title: &str, control: &str) -> String {
 }
 
 /// The window with the pages of these files, on a settings folder of its own.
-struct Trial {
-    window: Harness,
-    store: Store,
-    dir: TempDir,
+pub(super) struct Trial {
+    pub(super) window: Harness,
+    pub(super) store: Store,
+    pub(super) dir: TempDir,
     sent: mpsc::Receiver<Message>,
 }
 
@@ -84,6 +84,18 @@ impl Trial {
         }
     }
 
+    /// A window with the one page that `page` makes, in this folder. Open it with `open(0)`.
+    pub(super) fn with(dir: TempDir, page: impl FnOnce(&Store) -> Entry) -> Self {
+        let store = Store::in_dir(dir.path());
+        let pages = vec![page(&store)];
+        Self {
+            window: Harness::with_pages(Theme::classic(Mode::Dark), pages, Log::default()),
+            store,
+            dir,
+            sent: mpsc::channel().1,
+        }
+    }
+
     fn new(files: &[(&str, &str)], config: &str) -> Self {
         let mut trial = Self::before(files, config);
         trial.load();
@@ -96,7 +108,7 @@ impl Trial {
     }
 
     /// Opens the page at this place of the list, and waits for its settings.
-    fn open(&mut self, page: usize) {
+    pub(super) fn open(&mut self, page: usize) {
         self.window.send(Message::Open(page));
         let (out, sent) = mpsc::channel();
         for recipe in into_recipes(self.window.app.events()) {
@@ -130,22 +142,22 @@ impl Trial {
         trial
     }
 
-    fn config(&self) -> String {
+    pub(super) fn config(&self) -> String {
         assert!(self.store.finish(LIMIT));
         fs::read_to_string(self.dir.path().join("config.toml")).unwrap()
     }
 
-    fn ui(&self) -> Simulator<'_, Message> {
+    pub(super) fn ui(&self) -> Simulator<'_, Message> {
         Simulator::with_size(iced::Settings::default(), TALL, self.window.app.view())
     }
 
     /// Whether `text` is on a line or in a field of its own.
-    fn shows(&self, text: &str) -> bool {
+    pub(super) fn shows(&self, text: &str) -> bool {
         self.ui().find(text).is_ok()
     }
 
     #[track_caller]
-    fn click(&mut self, text: &str) {
+    pub(super) fn click(&mut self, text: &str) {
         let mut ui = self.ui();
         ui.click(text)
             .unwrap_or_else(|_| panic!("{text} is not on the page"));
@@ -155,11 +167,11 @@ impl Trial {
     }
 
     /// Gives the focus to the first control in this container.
-    fn focus(&mut self, id: String) {
+    pub(super) fn focus(&mut self, id: String) {
         self.window.run(focus_in(id));
     }
 
-    fn press(&mut self, id: String, key: Named) {
+    pub(super) fn press(&mut self, id: String, key: Named) {
         self.focus(id);
         self.window.key(key);
     }
@@ -175,18 +187,18 @@ impl Trial {
 
     /// The window is drawn again after each key, which is when a field sees that it has
     /// lost the focus.
-    fn redraw(&mut self) {
+    pub(super) fn redraw(&mut self) {
         let redraw = window::Event::RedrawRequested(Instant::now());
         self.window.events(&[Event::Window(redraw)]);
     }
 
-    fn tab(&mut self) {
+    pub(super) fn tab(&mut self) {
         self.window.key(Named::Tab);
         self.redraw();
     }
 
     /// Takes changes from outside in until `done`.
-    fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+    pub(super) fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         let end = Instant::now() + LIMIT;
         while !done(self) {
             let left = end.saturating_duration_since(Instant::now());
@@ -197,7 +209,7 @@ impl Trial {
     }
 
     /// Changes the file as another program does, and waits until the page has it.
-    fn outside(&mut self, config: &str, done: impl Fn(&Self) -> bool) {
+    pub(super) fn outside(&mut self, config: &str, done: impl Fn(&Self) -> bool) {
         // As in the window, which is drawn after the focus has moved.
         self.redraw();
         fs::write(self.dir.path().join("config.toml"), config).unwrap();
@@ -207,7 +219,7 @@ impl Trial {
 
     /// Where the container with this id is on the screen, and whether the control with the
     /// focus is in it.
-    fn part(&mut self, id: &str) -> Option<(Rectangle, bool)> {
+    pub(super) fn part(&mut self, id: &str) -> Option<(Rectangle, bool)> {
         let mut part = Part {
             id: id.to_owned().into(),
             entering: false,
@@ -222,7 +234,7 @@ impl Trial {
     }
 
     #[track_caller]
-    fn assert_focus_in(&mut self, id: &str) {
+    pub(super) fn assert_focus_in(&mut self, id: &str) {
         self.redraw();
         let part = self.part(id);
         assert!(
@@ -236,7 +248,7 @@ impl Trial {
     }
 
     #[track_caller]
-    fn assert_in_view(&mut self, id: &str) {
+    pub(super) fn assert_in_view(&mut self, id: &str) {
         self.redraw();
         let (place, _) = self.part(id).expect("it is on the page");
         let view = self.window.shown().view;
@@ -249,7 +261,7 @@ impl Trial {
     }
 
     /// While `change` runs, no setting can be saved: nothing can be written beside the file.
-    fn without_access(&mut self, change: impl FnOnce(&mut Self)) {
+    pub(super) fn without_access(&mut self, change: impl FnOnce(&mut Self)) {
         let dir = self.dir.path().to_owned();
         let access = |mode| fs::set_permissions(&dir, Permissions::from_mode(mode)).unwrap();
         access(0o500);
@@ -258,7 +270,7 @@ impl Trial {
         access(0o700);
     }
 
-    fn whole_page(&mut self) -> Vec<u8> {
+    pub(super) fn whole_page(&mut self) -> Vec<u8> {
         self.window.pixels()
     }
 }
