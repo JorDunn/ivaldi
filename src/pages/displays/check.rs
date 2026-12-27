@@ -47,6 +47,8 @@ pub struct Check {
     pub control: Control,
     /// The user did not ask for the undoing: nobody answered, or the page was left.
     pub unasked: bool,
+    /// The user chose Keep, but not for the last change.
+    pub more: bool,
 }
 
 pub enum Phase {

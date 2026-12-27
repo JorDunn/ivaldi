@@ -23,6 +23,7 @@
 //! | Counting | The save fails | The value of the file shows again. With no other change in the file there is nothing to answer |
 //! | Counting | A change brings back what was there first | With no other change there is nothing to answer |
 //! | Counting, failed | Keep | Nothing to answer |
+//! | Counting | Keep, and a change joined after the button was pressed | Counting, and the page says why. See [`keep`] |
 //! | Counting, failed | Revert, the page is left, or the window closes | Undoing |
 //! | Counting | The time is over | Undoing |
 //! | Undoing | The save works | Nothing to answer, also when the page is left by then |
@@ -45,6 +46,7 @@
 //! nothing is undone.
 
 mod check;
+mod keep;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -189,6 +191,8 @@ pub struct Displays {
     troubles: BTreeMap<Control, String>,
     check: Option<Check>,
     checks: u64,
+    /// How many changes the user has made, in all checks.
+    changes: u64,
     /// Changes were undone without the user asking, and nothing was changed since.
     undone: bool,
     /// The clocks that go on after the page was left.
@@ -216,7 +220,8 @@ pub enum Message {
     Commit(Control),
     /// Drop it.
     Forget(Control),
-    Keep,
+    /// Keep the changes, when there were this many as the user chose it.
+    Keep(u64),
     Revert,
     /// The user has read the message.
     Dismiss,
@@ -243,6 +248,7 @@ impl Displays {
             troubles: BTreeMap::new(),
             check: None,
             checks: 0,
+            changes: 0,
             undone: false,
             waiting: Vec::new(),
         }
@@ -481,6 +487,7 @@ impl Displays {
                 };
                 *now = end;
                 check.control = control.clone();
+                check.more = false;
                 check
             }
             None => {
@@ -492,10 +499,12 @@ impl Displays {
                     saving: 0,
                     control: control.clone(),
                     unasked: false,
+                    more: false,
                 })
             }
         };
         check.saving += 1;
+        self.changes += 1;
         let (number, ledger) = (check.number, check.ledger.clone());
         self.undone = false;
         check::put(&mut table, &name, control.key, to.clone());
@@ -534,6 +543,23 @@ impl Displays {
         }
         let reason = "Not saved. The top of the page says why.".to_owned();
         back.chain(self.refuse(control, reason))
+    }
+
+    /// Keeps all changes, when the user knew them all.
+    fn keep(&mut self, changes: u64) -> Task<Message> {
+        let Some(check) = &mut self.check else {
+            return Task::none();
+        };
+        // It is too late: the save is on its way.
+        if matches!(check.phase, Phase::Undoing) {
+            return Task::none();
+        }
+        if changes != self.changes {
+            // That change has given the question the focus.
+            check.more = true;
+            return Task::none();
+        }
+        self.settle()
     }
 
     /// Puts everything back.
@@ -785,13 +811,7 @@ impl Page for Displays {
             }
             Message::Commit(control) => return self.commit(control),
             Message::Forget(control) => drop(self.drafts.remove(&control)),
-            Message::Keep => {
-                let undoing = |check: &Check| matches!(check.phase, Phase::Undoing);
-                // It is too late: the save is on its way.
-                if !self.check.as_ref().is_some_and(undoing) {
-                    return self.settle();
-                }
-            }
+            Message::Keep(changes) => return self.keep(changes),
             Message::Revert => return self.undo(true),
             Message::Dismiss => {
                 self.table.dismiss();

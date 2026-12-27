@@ -15,6 +15,7 @@ use midgard::{Chrome, Theme, style};
 use midgard_config::niri::Mode;
 
 use super::check::{Check, Phase};
+use super::keep::keep;
 use super::{Block, Control, Displays, Draft, Key, Message, Monitor, QUESTION};
 use crate::focus::{on_leave, on_vanish};
 use crate::notice;
@@ -64,7 +65,10 @@ fn question<'a>(page: &Displays, theme: &Theme) -> Element<'a, Message> {
     let (status, words, revert) = ask(page, check);
     let buttons = row![
         press(theme, revert, Some(Message::Revert)),
-        press(theme, "Keep", Some(Message::Keep)),
+        keep(
+            press(theme, "Keep", Some(Message::Keep(page.changes))),
+            page.changes
+        ),
     ]
     .spacing(theme.sizes.pill_gap);
     // The banner has no button of its own: a new text would take the focus from that.
@@ -79,8 +83,13 @@ fn ask(page: &Displays, check: &Check) -> (BannerStatus, String, &'static str) {
             let left = end.saturating_duration_since(page.clock.now());
             let seconds = left.as_millis().div_ceil(1000);
             let unit = if seconds == 1 { "second" } else { "seconds" };
+            let more = if check.more {
+                "Another change was made as you chose Keep, so nothing is kept yet. "
+            } else {
+                ""
+            };
             let words = format!(
-                "Keep the new display settings? Without an answer, the previous ones are put \
+                "{more}Keep the new display settings? Without an answer, the previous ones are put \
                  back in {seconds} {unit}, and also when you leave this page or close the window."
             );
             (BannerStatus::Warning, words, "Revert")

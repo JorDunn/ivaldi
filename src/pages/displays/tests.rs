@@ -150,6 +150,11 @@ impl Trial {
         self.send(Message::Commit(control(connector, key)));
     }
 
+    /// Chooses Keep for all changes so far.
+    fn keep(&mut self) {
+        self.send(Message::Keep(self.page.changes));
+    }
+
     /// Lets this much time go by.
     fn wait(&mut self, time: Duration) {
         *self.later.lock().unwrap() += time;
@@ -239,7 +244,7 @@ fn a_change_that_is_kept_stays() {
     trial.set(LAPTOP, Key::Scale, 2.0);
     assert!(trial.asks());
     assert_eq!(trial.config(), MINE.replace("1.5", "2.0"));
-    trial.send(Message::Keep);
+    trial.keep();
     assert!(!trial.asks());
     trial.wait(LIMIT * 2);
     assert_eq!(trial.config(), MINE.replace("1.5", "2.0"));
@@ -422,7 +427,7 @@ fn an_undoing_that_fails_says_so_and_is_tried_until_it_works() {
 fn after_a_failed_undoing_the_user_can_try_at_once_or_keep_the_change() {
     for (answer, config) in [
         (Message::Revert, MINE.to_owned()),
-        (Message::Keep, MINE.replace("1.5", "2.0")),
+        (Message::Keep(1), MINE.replace("1.5", "2.0")),
     ] {
         let mut trial = Trial::new(MINE);
         trial.set(LAPTOP, Key::Scale, 2.0);
@@ -659,7 +664,7 @@ fn an_answer_that_comes_too_late_changes_nothing() {
     let mut trial = Trial::new(MINE);
     trial.set(LAPTOP, Key::Scale, 2.0);
     let undo = trial.page.update(Message::Revert);
-    trial.send(Message::Keep);
+    trial.keep();
     assert!(trial.asks());
     trial.run(undo);
     assert!(!trial.asks());
@@ -667,8 +672,32 @@ fn an_answer_that_comes_too_late_changes_nothing() {
 }
 
 #[test]
+fn keep_is_only_for_the_changes_that_the_user_knew() {
+    let mut trial = Trial::new(MINE);
+    trial.set(LAPTOP, Key::Scale, 2.0);
+    let known = trial.page.changes;
+    // Its save still runs when the answer comes.
+    let turn = Message::Set(control(LAPTOP, Key::Transform), Some("90".into()));
+    let slow = trial.page.update(turn);
+    trial.send(Message::Keep(known));
+    assert!(trial.asks());
+    assert!(trial.says("nothing is kept yet"));
+    trial.run(slow);
+    assert!(trial.asks());
+    // The next change is one that the user can see.
+    trial.set(LAPTOP, Key::Scale, 3.0);
+    assert!(!trial.says("nothing is kept yet"));
+    trial.wait(LIMIT);
+    assert_eq!(trial.config(), MINE);
+    // Nor does an old answer count for a new question.
+    trial.set(LAPTOP, Key::Scale, 2.0);
+    trial.send(Message::Keep(known));
+    assert!(trial.asks());
+}
+
+#[test]
 fn a_change_whose_save_answers_after_the_answer_is_kept_or_undone_all_the_same() {
-    for (answer, scale) in [(Message::Keep, 2.0), (Message::Revert, 1.5)] {
+    for (answer, scale) in [(Message::Keep(1), 2.0), (Message::Revert, 1.5)] {
         let mut trial = Trial::new(MINE);
         let value = Some(Value::Float(2.0));
         let late = trial
@@ -713,7 +742,7 @@ fn a_late_answer_does_not_count_for_the_next_question() {
     let mut trial = Trial::new(MINE);
     let to = |scale: f64| Message::Set(control(LAPTOP, Key::Scale), Some(scale.into()));
     let first = trial.page.update(to(2.0));
-    trial.send(Message::Keep);
+    trial.keep();
     let second = trial.page.update(to(4.0));
     trial.run(first);
     assert_eq!(trial.page.check.as_ref().unwrap().saving, 1);
@@ -853,7 +882,7 @@ fn every_line_of_every_menu_saves_what_the_shared_types_take() {
             assert_eq!(found, offer.value);
         }
         trial.send(Message::Revert);
-        trial.send(Message::Keep);
+        trial.keep();
         assert_eq!(trial.saved().list, []);
     }
 }
@@ -862,7 +891,7 @@ fn every_line_of_every_menu_saves_what_the_shared_types_take() {
 fn the_last_monitor_that_is_on_cannot_be_turned_off() {
     let mut trial = Trial::new("");
     trial.set(DELL, Key::Off, true);
-    trial.send(Message::Keep);
+    trial.keep();
     // niri still reports both as on, because it did not follow yet.
     assert_eq!(trial.menu(LAPTOP, Key::Off), ["Not set", "On"]);
     assert_eq!(trial.menu(DELL, Key::Off), ["Not set", "On", "Off"]);
@@ -939,7 +968,7 @@ fn a_position_with_one_number_takes_the_other_from_the_screen() {
     trial.write(DELL, Key::Position, &["100"]);
     let position = trial.saved().get(DELL_NAME).unwrap().position.unwrap();
     assert_eq!((position.x, position.y), (100, -20));
-    trial.send(Message::Keep);
+    trial.keep();
     // Then the saved one.
     trial.send(Message::Typed(
         control(DELL, Key::Position),
@@ -1051,7 +1080,7 @@ fn a_niri_that_cannot_be_reached_is_said_and_the_last_monitors_stay() {
     trial.send(Message::Commit(control(LAPTOP, Key::Scale)));
     assert_eq!(trial.saved().get(LAPTOP).unwrap().scale, Some(2.0));
 
-    trial.send(Message::Keep);
+    trial.keep();
     trial.send(Message::Outputs(Arc::new(Ok(Vec::new()))));
     assert!(trial.says("niri reports no monitor."));
     trial.send(gone());

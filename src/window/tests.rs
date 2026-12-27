@@ -20,7 +20,7 @@ use iced::futures::future::{Either, select};
 use iced::futures::{StreamExt, stream};
 use iced::widget::operation::{AbsoluteOffset, scroll_to};
 use iced::widget::{Space, button, column, container, text_input};
-use iced::{Event, Font, Pixels, Rectangle, Vector, mouse};
+use iced::{Event, Font, Pixels, Point, Rectangle, Vector, mouse};
 use iced_test::core::renderer::{Headless, Style};
 use iced_test::runtime::futures::Runtime;
 use iced_test::runtime::user_interface::{Cache, UserInterface};
@@ -377,8 +377,23 @@ impl Harness {
 
     /// Hands events to the widgets, then to the shortcuts where no widget took them.
     fn events(&mut self, events: &[Event]) {
+        self.events_at(events, mouse::Cursor::Unavailable);
+    }
+
+    /// The left button goes down or up here.
+    fn button(&mut self, position: Point, down: bool) {
+        let left = mouse::Button::Left;
+        let event = if down {
+            mouse::Event::ButtonPressed(left)
+        } else {
+            mouse::Event::ButtonReleased(left)
+        };
+        let cursor = mouse::Cursor::Available(position);
+        self.events_at(&[Event::Mouse(event)], cursor);
+    }
+
+    fn events_at(&mut self, events: &[Event], cursor: mouse::Cursor) {
         let mut messages = Vec::new();
-        let cursor = mouse::Cursor::Unavailable;
         let (_, statuses) = self.with_ui(|ui, renderer| {
             ui.update(
                 events,

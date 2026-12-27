@@ -249,6 +249,102 @@ fn the_end_of_the_countdown_gives_the_focus_back_or_leaves_it_where_it_is() {
     }
 }
 
+/// Types in this field of DP-1 while the question is open, and presses the button.
+fn press_with_a_draft(key: &str, text: &str, button: &str) -> (Open, Point) {
+    let mut open = Open::new("");
+    open.turn();
+    open.trial.focus(id("DP-1", key));
+    open.write(text);
+    let place = open.trial.place_of(button);
+    open.trial.window.button(place, true);
+    (open, place)
+}
+
+#[test]
+fn a_click_on_keep_does_not_keep_what_the_press_itself_saved() {
+    for (key, text) in [("scale", "9"), ("position", "100")] {
+        let (mut open, place) = press_with_a_draft(key, text, "Keep");
+        open.trial.redraw();
+        open.trial.window.button(place, false);
+        let saved = open.saved();
+        let saved = saved.get("DP-1").unwrap();
+        assert!(saved.scale == Some(9.0) || saved.position.is_some());
+        // It has to be confirmed like any other change, and the page says why.
+        assert!(open.asks());
+        assert!(open.says("nothing is kept yet"));
+        open.trial.assert_focus_in(QUESTION);
+        *open.later.lock().unwrap() += LONG;
+        open.trial.listen();
+        open.trial
+            .until("the end", |trial| says(trial, "Nobody confirmed"));
+        assert!(open.is_unset());
+    }
+}
+
+#[test]
+fn a_second_click_on_keep_keeps_all() {
+    let (mut open, place) = press_with_a_draft("scale", "9", "Keep");
+    open.trial.window.button(place, false);
+    let place = open.trial.place_of("Keep");
+    open.trial.window.button(place, true);
+    open.trial.window.button(place, false);
+    assert!(!open.asks());
+    let saved = open.saved();
+    let saved = saved.get("DP-1").unwrap();
+    assert_eq!(saved.scale, Some(9.0));
+    assert_eq!(saved.transform, Some(Transform::Rotate90));
+}
+
+#[test]
+fn after_such_a_click_the_keyboard_keeps_all() {
+    let (mut open, place) = press_with_a_draft("scale", "9", "Keep");
+    open.trial.window.button(place, false);
+    open.trial.tab();
+    open.key(Named::Enter);
+    assert!(!open.asks());
+    assert_eq!(open.saved().get("DP-1").unwrap().scale, Some(9.0));
+}
+
+#[test]
+fn a_click_on_revert_also_undoes_what_the_press_saved() {
+    let (mut open, place) = press_with_a_draft("scale", "9", "Revert");
+    open.trial.window.button(place, false);
+    assert!(!open.asks());
+    assert!(open.is_unset());
+}
+
+#[test]
+fn a_click_on_keep_drops_the_line_that_the_arrows_went_to() {
+    let mut open = Open::new("");
+    open.turn();
+    open.trial.focus(id("DP-2", "transform"));
+    open.key(Named::ArrowDown);
+    let place = open.trial.place_of("Keep");
+    open.trial.window.button(place, true);
+    open.trial.window.button(place, false);
+    open.trial.redraw();
+    assert!(!open.asks() && !open.says("Press Enter to use it"));
+    let names: Vec<_> = open
+        .saved()
+        .list
+        .into_iter()
+        .map(|each| each.name)
+        .collect();
+    assert_eq!(names, ["DP-1"]);
+}
+
+#[test]
+fn a_press_that_ends_on_another_button_answers_nothing() {
+    let mut open = Open::new("");
+    open.turn();
+    let (revert, keep) = (open.trial.place_of("Revert"), open.trial.place_of("Keep"));
+    for (from, to) in [(revert, keep), (keep, revert)] {
+        open.trial.window.button(from, true);
+        open.trial.window.button(to, false);
+        assert!(open.asks());
+    }
+}
+
 #[test]
 fn closing_the_window_undoes_the_change() {
     let mut open = Open::new("# mine\n");
