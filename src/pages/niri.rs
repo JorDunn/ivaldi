@@ -76,7 +76,7 @@ impl Niri {
             Midgard::Main => "Input, layout and key bindings",
         };
         let state = self.found.as_deref().map(|found| found.state(file));
-        let (status, words) = message(file, state.as_ref());
+        let (status, words) = message(file, state);
         let code = text::body(theme, CHROME, line(file))
             .font(mono_font(theme))
             .width(Fill);
@@ -91,7 +91,7 @@ impl Niri {
         column![
             widget::section_heading(theme, CHROME, None, title),
             banner(theme, status, words),
-            wrapped(theme, place(file, state.as_ref(), &self.target())),
+            wrapped(theme, place(file, state, &self.target())),
             row![code, copy]
                 .spacing(theme.sizes.pill_gap)
                 .align_y(Center),
