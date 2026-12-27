@@ -68,6 +68,9 @@ pub struct Landed {
     before: Option<Value>,
     /// What the last change wrote.
     written: Option<Value>,
+    /// The monitor's table was there after that. Without its last key it goes away with the
+    /// save where it has no header, as in `displays.DP-1.scale = 2`.
+    has_table: bool,
 }
 
 /// What the saves of one check did, in the order in which they did it. The store's thread
@@ -90,11 +93,14 @@ impl Ledger {
         &self,
         now: &Table,
         edit: &Edit,
+        again: &dyn Fn() -> Option<Table>,
         monitor: &str,
         key: Key,
         to: Option<Value>,
     ) -> Result<(), ConfigError> {
         save(now, edit, &[(monitor, key, to.as_ref())])?;
+        let has_table =
+            to.is_some() || again().is_none_or(|displays| displays.contains_key(monitor));
         let before = value(now, monitor, key).cloned();
         let mut landed = self.lock();
         let known = landed
@@ -104,10 +110,11 @@ impl Ledger {
             Some(at) => {
                 let known = &mut landed[at];
                 // Somebody else changed it since, and that is what must come back.
-                if before != known.written {
+                if !known.is_in(now) {
                     known.before = before;
                 }
                 known.written = to;
+                known.has_table = has_table;
                 if known.before == known.written {
                     landed.remove(at);
                 }
@@ -118,6 +125,7 @@ impl Ledger {
                 key,
                 before,
                 written: to,
+                has_table,
             }),
         }
         Ok(())
@@ -125,7 +133,12 @@ impl Ledger {
 
     /// Puts back what was there before the changes, where the file still says what they
     /// wrote. What somebody else changed since then stays.
-    pub fn undo(&self, now: &Table, edit: &Edit) -> Result<(), ConfigError> {
+    /// Without a file there is nothing to put back.
+    pub fn undo(&self, now: Option<&Table>, edit: &Edit) -> Result<(), ConfigError> {
+        let Some(now) = now else {
+            self.lock().clear();
+            return Ok(());
+        };
         let landed = self.lock().clone();
         let ours = landed.iter().filter(|each| each.is_in(now));
         let back: Vec<_> = ours
@@ -148,8 +161,11 @@ impl Ledger {
 }
 
 impl Landed {
+    /// Whether the file still has what was written. An unset key also needs the table that it
+    /// is missing from, unless the save took that away: else somebody else did.
     fn is_in(&self, now: &Table) -> bool {
         value(now, &self.monitor, self.key) == self.written.as_ref()
+            && (self.written.is_some() || !self.has_table || now.contains_key(&self.monitor))
     }
 }
 

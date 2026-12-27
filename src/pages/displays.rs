@@ -500,8 +500,8 @@ impl Displays {
         self.undone = false;
         check::put(&mut table, &name, control.key, to.clone());
         let key = control.key;
-        let save = self.table.save_with(table, move |now, edit| {
-            ledger.change(&now, &edit, &name, key, to)
+        let save = self.table.save_with(table, move |now, edit, again| {
+            ledger.change(&now.unwrap_or_default(), &edit, again, &name, key, to)
         });
         self.refresh_settings();
         Task::batch([
@@ -554,7 +554,7 @@ impl Displays {
         // After the saves of the changes, because the store does one after the other.
         let save = self
             .table
-            .save_with(table, move |now, edit| ledger.undo(&now, &edit));
+            .save_with(table, move |now, edit, _| ledger.undo(now.as_ref(), &edit));
         self.refresh_settings();
         save.map(Message::Undone)
     }

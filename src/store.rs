@@ -563,13 +563,19 @@ where
     /// As [`save`](Self::save), for a change that depends on what the file says when the
     /// save has its turn, such as one that must not undo what another program changed.
     ///
-    /// `change` gets the table as it is then and an empty edit of it, which it fills in and
-    /// saves itself. It runs on the store's thread, and not at all when the table cannot be
-    /// read.
+    /// `change` gets the table as it is then, an empty edit of it, which it fills in and saves
+    /// itself, and a way to read the table again after that. Without a file there is no
+    /// table. It runs on the store's thread, and not at all when the table cannot be read.
     pub fn save_with(
         &mut self,
         value: T,
-        change: impl for<'a> FnOnce(T, Edit<'a>) -> Result<(), ConfigError> + Send + 'static,
+        change: impl for<'a> FnOnce(
+            Option<T>,
+            Edit<'a>,
+            &dyn Fn() -> Option<T>,
+        ) -> Result<(), ConfigError>
+        + Send
+        + 'static,
     ) -> Task<Event<T>> {
         let table = self.file.clone();
         self.queue(Some(value), move |files| {
@@ -577,7 +583,13 @@ where
                 Error::Load(cause) => Error::Save(cause),
                 other => other,
             })?;
-            change(now, files.config.edit(&table.name)).map_err(|error| Error::Save(cause(error)))
+            let now = files.has_settings().then_some(now);
+            let again = || {
+                let now = table.read(files).ok()?;
+                files.has_settings().then_some(now)
+            };
+            change(now, files.config.edit(&table.name), &again)
+                .map_err(|error| Error::Save(cause(error)))
         })
     }
 }

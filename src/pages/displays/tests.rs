@@ -518,6 +518,66 @@ fn a_file_that_is_gone_is_not_made_again() {
 }
 
 #[test]
+fn a_file_or_table_that_is_gone_is_not_made_again_for_an_unset_key() {
+    for written in [MINE, "displays.eDP-1.scale = 1.5\n"] {
+        let mut trial = Trial::new(written);
+        trial.unset(LAPTOP, Key::Scale);
+        assert!(trial.store.finish(PATIENCE));
+        fs::remove_file(trial.dir.path().join("config.toml")).unwrap();
+        trial.wait(LIMIT);
+        assert!(trial.store.finish(PATIENCE));
+        assert!(!trial.dir.path().join("config.toml").exists());
+        assert!(!trial.asks());
+    }
+
+    for left in [
+        "",
+        "[panel]\nheight = 30\n",
+        "[displays.HDMI-A-1]\nscale = 3.0\n",
+    ] {
+        let mut trial = Trial::new(MINE);
+        trial.unset(LAPTOP, Key::Scale);
+        assert!(trial.store.finish(PATIENCE));
+        trial.write_config(left);
+        trial.wait(LIMIT);
+        assert_eq!(trial.config(), left);
+        assert!(!trial.asks());
+    }
+}
+
+#[test]
+fn an_unset_key_comes_back_however_it_was_written() {
+    for written in [
+        "[displays.eDP-1]\nscale = 1.5\n",
+        "[displays]\neDP-1 = { scale = 1.5 }\n",
+        "[displays]\neDP-1.scale = 1.5\n",
+        "displays.eDP-1.scale = 1.5\n",
+        "displays = { eDP-1 = { scale = 1.5 } }\n",
+        "displays = { eDP-1.scale = 1.5 }\n",
+    ] {
+        let mut trial = Trial::new(written);
+        trial.unset(LAPTOP, Key::Scale);
+        assert_eq!(trial.saved().get(LAPTOP), None, "{written}");
+        trial.wait(LIMIT);
+        let scale = trial.saved().get(LAPTOP).and_then(|each| each.scale);
+        assert_eq!(scale, Some(1.5), "{written}");
+        assert!(!trial.asks());
+    }
+}
+
+#[test]
+fn a_change_after_the_table_is_gone_does_not_bring_the_old_value_back() {
+    let mut trial = Trial::new(MINE);
+    trial.unset(LAPTOP, Key::Scale);
+    assert!(trial.store.finish(PATIENCE));
+    trial.write_config("");
+    trial.read();
+    trial.set(LAPTOP, Key::Scale, 2.0);
+    trial.wait(LIMIT);
+    assert_eq!(trial.saved().get(LAPTOP), None);
+}
+
+#[test]
 fn a_monitor_that_is_unplugged_meanwhile_is_undone_too() {
     let mut trial = Trial::new(MINE);
     trial.set(DELL, Key::Scale, 2.0);
