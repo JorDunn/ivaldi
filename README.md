@@ -44,6 +44,17 @@ Planned: pages for the settings of every part of the desktop, such as:
 - lock screen
 - session: idle, sleep and locking
 
+## The network helper
+
+[`network-helper/`](network-helper) is a second program, `ivaldi-network-helper`: a small
+system service that saves network settings for systemd-networkd. It is the only part of
+`ivaldi` that writes system files. The bus starts it as root when a page calls it, and
+polkit decides about each call. Its interface, its rules and its threat model are in
+[docs/NETWORK-HELPER.md](docs/NETWORK-HELPER.md), with a way to
+[try it](docs/NETWORK-HELPER.md#tests-and-the-other-root-folder) on a private bus.
+
+The files that install it are in [`contrib/network-helper`](contrib/network-helper).
+
 ## Releases
 
 release-plz runs on every push to `main`. While the version in `Cargo.toml` is

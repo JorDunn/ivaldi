@@ -17,8 +17,8 @@ semver_check = false
 # Only these commits open a release PR. Without this, a push of nothing but
 # chore, docs or ci commits proposes a patch release with an empty changelog.
 release_commits = '^(feat|fix|perf)(\(.*\))?!?:|^[a-z]+(\(.*\))?!:'
-# Per-crate GitHub release + tag when a crate changes. This repo is a
-# single crate, so "per-crate" here just means "this crate".
+# Per-crate GitHub release + tag when a crate changes. Only `ivaldi` is
+# released from this repo, so "per-crate" here just means "that crate".
 git_release_enable = true
 # Plain `v{version}` tags, such as v0.1.0: the Midgard naming rule for an app
 # repository (libmidgard's docs/NAMING.md). Both release workflows and
@@ -27,6 +27,17 @@ git_tag_name = "v{{ version }}"
 # One CHANGELOG.md at the repo root (release-plz default for a
 # single-crate repo).
 changelog_update = true
+
+# The network helper is a second package in the workspace. It ships inside the `ivaldi`
+# package, so it gets no version, tag or changelog of its own; a change to it is a change
+# to `ivaldi`.
+[[package]]
+name = "ivaldi"
+changelog_include = ["ivaldi-network-helper"]
+
+[[package]]
+name = "ivaldi-network-helper"
+release = false
 
 [changelog]
 header = """

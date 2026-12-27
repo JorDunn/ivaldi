@@ -7,6 +7,14 @@ description = "Customize the Midgard desktop"
 repository = "https://github.com/JorDunn/ivaldi"
 license = "MIT OR Apache-2.0"
 publish = false
+# The workspace has a second program, so `cargo run` needs to know which one is meant.
+default-run = "ivaldi"
+
+[workspace]
+members = ["network-helper"]
+# So that plain `cargo build`, `cargo clippy` and `cargo test`, as CI runs them, include
+# the helper too.
+default-members = [".", "network-helper"]
 
 [dependencies]
 # iced's default features without `x11` (Midgard runs on niri, so the app is Wayland only)
