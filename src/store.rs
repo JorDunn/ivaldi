@@ -5,7 +5,8 @@
 //!
 //! - [`Store::table`]: one table of the shared `config.toml`, as the page's own type.
 //! - [`Store::selection`]: the theme, the mode and the motion setting in `theme.toml`.
-//! - [`Store::themes`]: the installed themes. Nothing saves them.
+//! - [`Store::themes`]: the installed themes. [`Followed::create`] and [`Followed::rename`]
+//!   save the user's own theme files, on the same thread and in the same order.
 //!
 //! `midgard-config` and `midgard-theme` decide where the files are and how they are
 //! changed. Nothing here knows a path.
@@ -87,6 +88,7 @@
 mod file;
 #[cfg(test)]
 mod tests;
+mod themes;
 
 use std::error::Error as StdError;
 use std::fmt;
@@ -108,7 +110,7 @@ use midgard_config::{Config, Edit};
 use serde::de::DeserializeOwned;
 
 use file::Files;
-pub use file::{Choice, File, Installed, Looks, Table, Themes};
+pub use file::{Choice, File, Installed, Looks, Source, Table, Themes};
 
 /// The user's settings files, and the thread that reads and saves them.
 ///
@@ -319,6 +321,8 @@ pub enum Error {
     Load(Cause),
     /// The file is as it was before the save.
     Save(Cause),
+    /// A new theme file was written, but `theme.toml` is as it was.
+    Unselected(Cause),
     /// The value is right for now, but later changes by other programs will not show.
     Follow(Cause),
 }
@@ -335,6 +339,10 @@ impl fmt::Display for Error {
         match self {
             Self::Load(cause) => write!(f, "The settings cannot be read: {cause}"),
             Self::Save(cause) => write!(f, "The change was not saved: {cause}"),
+            Self::Unselected(cause) => write!(
+                f,
+                "Your copy of the theme was saved, but it could not be chosen: {cause}"
+            ),
             Self::Follow(cause) => {
                 write!(f, "Changes by other programs will not show here: {cause}")
             }
@@ -344,7 +352,8 @@ impl fmt::Display for Error {
 
 impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        let (Self::Load(cause) | Self::Save(cause) | Self::Follow(cause)) = self;
+        let (Self::Load(cause) | Self::Save(cause) | Self::Unselected(cause) | Self::Follow(cause)) =
+            self;
         Some(&**cause)
     }
 }
@@ -484,17 +493,22 @@ impl<F: File> Followed<F> {
         }
     }
 
+    /// A save is about to be queued.
+    fn begin(&mut self) {
+        if self.saving == 0 {
+            self.failed = None;
+        }
+        self.saving += 1;
+    }
+
     /// Queues a save. `value` is what the controls show until it has ended.
     fn queue(
         &mut self,
         value: Option<F::Value>,
         change: impl FnOnce(&Files) -> Result<(), Error> + Send + 'static,
     ) -> Task<Event<F::Value>> {
-        if self.saving == 0 {
-            self.failed = None;
-        }
+        self.begin();
         self.value = value;
-        self.saving += 1;
         let file = self.file.clone();
         // Queued here and not in the task, which iced may run in another order or drop.
         let answer = self.store.ask(move |worker| worker.save(&file, change));
@@ -550,17 +564,25 @@ impl Followed<Choice> {
         }
         let color_scheme = self.store.color_scheme.clone();
         self.queue(shown, move |files| {
-            let mut selection = file::read_selection(files).map_err(Error::Save)?;
-            let mode = selection.mode;
-            change(&mut selection);
-            let saved = files.config.save_selection(&selection);
-            saved.map_err(|error| Error::Save(cause(error)))?;
-            if selection.mode != mode {
-                let _ = color_scheme.send(Scheme::Write(selection));
-            }
-            Ok(())
+            save_choice(files, &color_scheme, change).map_err(Error::Save)
         })
     }
+}
+
+/// Saves what `change` changes in what `theme.toml` says now.
+fn save_choice(
+    files: &Files,
+    color_scheme: &mpsc::Sender<Scheme>,
+    change: impl FnOnce(&mut Selection),
+) -> Result<(), Cause> {
+    let mut selection = file::read_selection(files)?;
+    let mode = selection.mode;
+    change(&mut selection);
+    files.config.save_selection(&selection).map_err(cause)?;
+    if selection.mode != mode {
+        let _ = color_scheme.send(Scheme::Write(selection));
+    }
+    Ok(())
 }
 
 /// What the subscription of [`Followed::events`] is made of, and known by.

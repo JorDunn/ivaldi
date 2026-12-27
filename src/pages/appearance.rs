@@ -1,4 +1,7 @@
-//! The Appearance page: the theme, light or dark, and reduced motion.
+//! The Appearance page: the theme, light or dark, reduced motion, and the user's own
+//! version of the theme, which [`editor`] does.
+
+mod editor;
 
 use iced::keyboard::key::Named;
 use iced::widget::text::Wrapping;
@@ -11,6 +14,7 @@ use midgard::theme::{Mode, Preference, Selection};
 use midgard::widget::{self, SettingsRow, text};
 use midgard::{Chrome, Icon, Theme, style};
 
+use self::editor::Editor;
 use super::Page;
 use crate::focus::focusable;
 use crate::notice;
@@ -35,6 +39,7 @@ const MOTIONS: [(Preference<bool>, &str); 3] = [
 pub struct Appearance {
     selection: Followed<Choice>,
     themes: Followed<Themes>,
+    editor: Editor,
 }
 
 impl Appearance {
@@ -42,6 +47,7 @@ impl Appearance {
         Self {
             selection: store.selection(),
             themes: store.themes(),
+            editor: Editor::default(),
         }
     }
 }
@@ -50,6 +56,7 @@ impl Appearance {
 pub enum Message {
     Selection(Event<Selection>),
     Themes(Event<Vec<Installed>>),
+    Editor(editor::Message),
     /// Use the theme with this id.
     Theme(String),
     Mode(Preference<Mode>),
@@ -79,6 +86,9 @@ impl Page for Appearance {
             "color",
             "reduced motion",
             "animation",
+            "editor",
+            "copy",
+            "rename",
         ]
     }
 
@@ -99,6 +109,12 @@ impl Page for Appearance {
             Message::Themes(event) => {
                 self.themes.update(event);
                 return Task::none();
+            }
+            Message::Editor(message) => {
+                let task = self
+                    .editor
+                    .update(message, &mut self.selection, &mut self.themes);
+                return task.map(Message::Editor);
             }
             Message::Dismiss => {
                 // The one that is shown.
@@ -136,7 +152,12 @@ impl Page for Appearance {
                     self.theme_list(theme, &chosen.theme),
                 ]
                 .spacing(theme.sizes.pill_gap);
+                let editor = self.themes.value().map(|installed| {
+                    let section = self.editor.view(theme, &chosen.theme, installed);
+                    section.map(Message::Editor)
+                });
                 column![look(theme, chosen), themes]
+                    .push(editor)
                     .spacing(theme.sizes.island_gap)
                     .into()
             }

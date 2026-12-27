@@ -152,6 +152,39 @@ pub struct Installed {
     pub id: String,
     /// The theme as it looks, or why it does not load.
     pub looks: Result<Arc<Looks>, Arc<str>>,
+    pub source: Source,
+    /// The id that the theme's file names in `extends`.
+    pub base: Option<String>,
+}
+
+/// Where a theme comes from, which says whether it may be changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// A file in the user's own themes folder.
+    Own,
+    /// A link in that folder to a file outside it, which nothing here changes.
+    Linked,
+    /// Built in, or a file of a data folder.
+    Other,
+}
+
+/// The user's own themes folder.
+pub(super) fn own_folder(env: &Env) -> Option<PathBuf> {
+    env.config_dir().map(|dir| dir.join("themes"))
+}
+
+pub(super) fn source_of(env: &Env, catalog: &Catalog, id: &str) -> Source {
+    let Some((folder, file)) = own_folder(env).zip(catalog.path(id)) else {
+        return Source::Other;
+    };
+    if file.parent() != Some(&folder) {
+        return Source::Other;
+    }
+    // The folder itself may be a link, such as into a folder of dotfiles.
+    match (fs::canonicalize(file), fs::canonicalize(&folder)) {
+        (Ok(file), Ok(folder)) if file.starts_with(&folder) => Source::Own,
+        _ => Source::Linked,
+    }
 }
 
 /// A theme that loads, in both modes.
@@ -193,6 +226,8 @@ impl File for Themes {
         let installed = |id: &str| Installed {
             id: id.to_owned(),
             looks: load(id).map_err(|error: ThemeError| reason(&error).into()),
+            source: source_of(&files.env, &catalog, id),
+            base: catalog.extends(id),
         };
         Ok(catalog.ids().map(installed).collect())
     }
