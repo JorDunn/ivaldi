@@ -12,6 +12,7 @@ mod about;
 
 use std::any::Any;
 use std::sync::Arc;
+use std::time::Duration;
 
 use iced::{Element, Subscription, Task};
 use midgard::{Icon, Theme};
@@ -20,6 +21,9 @@ use midgard::{Icon, Theme};
 pub fn registry() -> Vec<Entry> {
     vec![entry(about::About)]
 }
+
+/// How long a closing window waits for the tasks of [`Page::left`].
+pub const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
 /// One page of settings, with its own state and its own messages.
 ///
@@ -47,6 +51,36 @@ pub trait Page: 'static {
 
     /// Runs each time the user opens the page: the place to load what it shows.
     fn opened(&mut self) -> Task<Self::Message> {
+        Task::none()
+    }
+
+    /// Runs each time the user leaves the page: the place to finish or undo what it
+    /// started. It runs when another page is opened, and on the open page when the window
+    /// closes, with the close button or at the compositor's request. Opening the page
+    /// that is already open does not leave it. It does **not** run when the program is
+    /// killed or crashes, so nothing that must survive that may depend on it.
+    ///
+    /// The messages of the returned task still reach [`update`](Page::update) after the
+    /// page is left.
+    ///
+    /// When the window closes, it waits for this task, and for the task of every page
+    /// left before that still runs. It runs this method once: a second request to close
+    /// does nothing. Meanwhile the controls of the page do nothing. It does not wait for
+    /// a task that [`update`](Page::update) returns, so put all the work, such as a save,
+    /// in the task returned here.
+    ///
+    /// The wait has a limit: [`CLOSE_LIMIT`] (5 seconds) after the window gets the
+    /// request, the program ends, and all work that still runs is cut off. The limit
+    /// holds when the work never ends, panics or blocks its thread, and when this method
+    /// itself never returns. A task that panics never counts as ended, so a later close
+    /// takes until the limit, even when the page was left long before.
+    ///
+    /// The limit starts only when the request reaches the window. The compositor's
+    /// request arrives as a message, and tasks that block their threads can hold up every
+    /// message, so a task must do blocking work on a thread of its own. A panic in this
+    /// task also stops the [`opened`](Page::opened) task of the page that replaces it,
+    /// and a panic in this method ends the program.
+    fn left(&mut self) -> Task<Self::Message> {
         Task::none()
     }
 
@@ -94,6 +128,7 @@ pub trait AnyPage {
     fn icon(&self) -> Option<Icon>;
     fn keywords(&self) -> Vec<&str>;
     fn opened(&mut self) -> Task<PageMessage>;
+    fn left(&mut self) -> Task<PageMessage>;
     fn update(&mut self, message: PageMessage) -> Task<PageMessage>;
     fn subscription(&self) -> Subscription<PageMessage>;
     fn view<'a>(&'a self, theme: &'a Theme) -> Element<'a, PageMessage>;
@@ -114,6 +149,10 @@ impl<P: Page> AnyPage for P {
 
     fn opened(&mut self) -> Task<PageMessage> {
         Page::opened(self).map(PageMessage::new)
+    }
+
+    fn left(&mut self) -> Task<PageMessage> {
+        Page::left(self).map(PageMessage::new)
     }
 
     fn update(&mut self, message: PageMessage) -> Task<PageMessage> {
