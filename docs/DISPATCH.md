@@ -51,6 +51,7 @@ cargo test --workspace
 | ------------ | ----------------------------------------- |
 | `lock:cargo` | Changes `Cargo.toml` or `Cargo.lock`.     |
 | `lock:pages` | Changes the page registry, `src/pages.rs`. |
+| `lock:theme-editor` | Changes the theme editor section, `src/pages/appearance/editor.rs`. |
 
 ## Needs human
 

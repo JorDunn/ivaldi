@@ -1,5 +1,6 @@
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,6 +24,8 @@ use tempfile::TempDir;
 
 use super::*;
 
+mod editor;
+
 /// Far longer than any step takes, so that only a step that never comes reaches it.
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -31,7 +34,7 @@ const MINE: &str = "schema = 2\nid = \"mine\"\nextends = \"index\"\nname = \"My 
 /// The page without a window, on a settings folder of its own.
 struct Open {
     page: Appearance,
-    dir: TempDir,
+    dir: Folder,
     store: Store,
     /// The modes that would have gone to the desktop's color scheme.
     modes: Receiver<Preference<Mode>>,
@@ -39,12 +42,32 @@ struct Open {
     out: Sender<Message>,
 }
 
+/// A settings folder, and its removal when the test made it.
+struct Folder {
+    path: PathBuf,
+    _made: Option<TempDir>,
+}
+
+impl Folder {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 impl Open {
     fn new(files: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join("themes")).unwrap();
+        let path = dir.path().to_owned();
+        let _made = Some(dir);
+        Self::over(Folder { path, _made }, files)
+    }
+
+    fn over(dir: Folder, files: &[(&str, &str)]) -> Self {
+        fs::create_dir_all(dir.path().join("themes")).unwrap();
         for (name, text) in files {
-            fs::write(dir.path().join(name), text).unwrap();
+            let file = dir.path().join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
         }
         let (told, modes) = channel();
         let store = Store::in_dir_with_color_scheme(dir.path(), move |choice| {

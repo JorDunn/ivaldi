@@ -1,4 +1,7 @@
-//! The Appearance page: the theme, light or dark, and reduced motion.
+//! The Appearance page: the theme, light or dark, reduced motion, and the user's own
+//! version of the theme, which [`editor`] does.
+
+mod editor;
 
 use iced::keyboard::key::Named;
 use iced::widget::text::Wrapping;
@@ -11,11 +14,15 @@ use midgard::theme::{Mode, Preference, Selection};
 use midgard::widget::{self, SettingsRow, text};
 use midgard::{Chrome, Icon, Theme, style};
 
+use self::editor::Editor;
 use super::Page;
-use crate::focus::focusable;
+use crate::focus::{focus_in, focusable};
 use crate::notice;
 
 const CHROME: Chrome = Chrome::Window;
+
+/// The id of the part of the page with the mode and the motion.
+const LOOK: &str = "appearance-look";
 
 /// Marks the chosen theme when it cannot be used. A theme that can is marked by its fill.
 const CHOSEN: &str = "Chosen theme, which cannot be used";
@@ -35,6 +42,7 @@ const MOTIONS: [(Preference<bool>, &str); 3] = [
 pub struct Appearance {
     selection: Followed<Choice>,
     themes: Followed<Themes>,
+    editor: Editor,
 }
 
 impl Appearance {
@@ -42,6 +50,7 @@ impl Appearance {
         Self {
             selection: store.selection(),
             themes: store.themes(),
+            editor: Editor::default(),
         }
     }
 }
@@ -50,6 +59,7 @@ impl Appearance {
 pub enum Message {
     Selection(Event<Selection>),
     Themes(Event<Vec<Installed>>),
+    Editor(editor::Message),
     /// Use the theme with this id.
     Theme(String),
     Mode(Preference<Mode>),
@@ -79,6 +89,9 @@ impl Page for Appearance {
             "color",
             "reduced motion",
             "animation",
+            "editor",
+            "copy",
+            "rename",
         ]
     }
 
@@ -94,11 +107,19 @@ impl Page for Appearance {
         let save = match message {
             Message::Selection(event) => {
                 self.selection.update(event);
+                self.editor.settle(&self.selection, &self.themes);
                 return Task::none();
             }
             Message::Themes(event) => {
                 self.themes.update(event);
+                self.editor.settle(&self.selection, &self.themes);
                 return Task::none();
+            }
+            Message::Editor(message) => {
+                let task = self
+                    .editor
+                    .update(message, &mut self.selection, &mut self.themes);
+                return task.map(Message::Editor);
             }
             Message::Dismiss => {
                 // The one that is shown.
@@ -106,6 +127,10 @@ impl Page for Appearance {
                     self.selection.dismiss();
                 } else {
                     self.themes.dismiss();
+                }
+                // The message is gone with the button that had the focus.
+                if self.selection.error().or(self.themes.error()).is_none() {
+                    return focus_in(LOOK);
                 }
                 return Task::none();
             }
@@ -136,7 +161,12 @@ impl Page for Appearance {
                     self.theme_list(theme, &chosen.theme),
                 ]
                 .spacing(theme.sizes.pill_gap);
-                column![look(theme, chosen), themes]
+                let editor = self.themes.value().map(|installed| {
+                    let section = self.editor.view(theme, &chosen.theme, installed);
+                    section.map(Message::Editor)
+                });
+                column![container(look(theme, chosen)).id(LOOK), themes]
+                    .push(editor)
                     .spacing(theme.sizes.island_gap)
                     .into()
             }

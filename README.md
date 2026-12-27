@@ -29,6 +29,16 @@ once, and only that key changes in the file. An empty field, "Default" in a menu
 end of the list says why. **Browse** opens the desktop's own file picker, so it needs
 xdg-desktop-portal with a backend that has one. Without it, type the path.
 
+Under **Your theme**, the Appearance page keeps your own version of the chosen theme. For a
+built-in or installed theme, **Make my copy** writes a theme file under the name that you
+give, in the `themes` folder of the Midgard config folder, and chooses it. The new file
+`extends` the picked theme, so nothing looks different. A theme cannot extend one that
+already extends another: the copy of such a theme extends the same one as it does and holds
+its changes, so later changes to the picked theme do not reach your copy. For a theme of
+your own, the section renames it in its file; Enter or **Save name** saves the name. No
+file is replaced or removed, and a theme file that is a link to a file outside your
+`themes` folder is not changed.
+
 A search field above the page list finds pages by title and by keyword. Everything works
 from the keyboard:
 
@@ -37,6 +47,7 @@ from the keyboard:
 | Tab, Shift+Tab | Go to the next or previous control |
 | Up, Down, Home, End | Move in the page list |
 | Enter, Space | Open the page, or press the button, that has the focus |
+| Enter | In the name of a theme: save it |
 | Left, Right | Change the mode or reduced motion, on the Appearance page |
 | Up, Down | Choose another value in the menu that has the focus |
 | Enter, or leaving the field | Save the text in a field |
@@ -63,7 +74,7 @@ display and reads and writes no settings. See
 Planned: page files in the repos of the apps, and more pages here, for the settings of every
 part of the desktop, such as:
 
-- appearance: a theme editor
+- appearance: editors for a theme's colors, type, shapes and motion
 - wallpaper: desktop, lock screen and greeter
 - panel
 - lock screen
