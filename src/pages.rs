@@ -13,6 +13,7 @@
 //! knows nothing about the window, and the window knows nothing about any one page.
 
 mod about;
+mod appearance;
 
 use std::any::Any;
 use std::sync::Arc;
@@ -24,7 +25,10 @@ use midgard::{Icon, Theme};
 
 /// Every page, in the order of the list. The first one is open when the window opens.
 pub fn registry(store: &Store) -> Vec<Entry> {
-    vec![entry(about::About::new(store))]
+    vec![
+        entry(about::About::new(store)),
+        entry(appearance::Appearance::new(store)),
+    ]
 }
 
 /// How long a closing window waits for the tasks of [`Page::left`].

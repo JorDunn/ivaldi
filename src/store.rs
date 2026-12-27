@@ -5,6 +5,7 @@
 //!
 //! - [`Store::table`]: one table of the shared `config.toml`, as the page's own type.
 //! - [`Store::selection`]: the theme, the mode and the motion setting in `theme.toml`.
+//! - [`Store::themes`]: the installed themes. Nothing saves them.
 //!
 //! `midgard-config` and `midgard-theme` decide where the files are and how they are
 //! changed. Nothing here knows a path.
@@ -73,10 +74,13 @@
 //!   is older than the last answer is ignored.
 //! - **After a failed save** the value is again what the file says, and the error says
 //!   why. A file that cannot be read gives the last value that could be, or else the
-//!   defaults, which are what the apps use.
+//!   defaults, which are what the apps use. The message of a failed save stays until the
+//!   next change or until the user dismisses it, whatever happens to the file meanwhile.
 //! - **A save runs even when its page is left.** The program does not end before the last
 //!   save has, within a limit: see [`Store::finish`]. A failed save is also reported on
 //!   stderr, for when no page is left to show it.
+//! - **A save does not wait for the desktop's color scheme**, which has a thread of its
+//!   own. When modes change faster than it can be written, the newest one wins.
 //!
 //! An event only updates the value. Do not save in answer to one: that would loop.
 
@@ -95,14 +99,16 @@ use std::thread;
 use std::time::Duration;
 
 use iced::futures::channel::{mpsc as async_mpsc, oneshot};
+use iced::futures::executor::block_on;
 use iced::futures::{SinkExt, Stream};
 use iced::{Subscription, Task, stream};
-use midgard::theme::Selection;
+use midgard::live::system;
+use midgard::theme::{Preference, Selection};
 use midgard_config::{Config, Edit};
 use serde::de::DeserializeOwned;
 
 use file::Files;
-pub use file::{Choice, File, Table};
+pub use file::{Choice, File, Installed, Looks, Table, Themes};
 
 /// The user's settings files, and the thread that reads and saves them.
 ///
@@ -113,6 +119,17 @@ pub struct Store {
     jobs: mpsc::Sender<Job>,
     /// Tells the subscriptions of two stores apart.
     place: Config,
+    /// The thread that tells the desktop's color scheme of a new mode.
+    color_scheme: mpsc::Sender<Scheme>,
+}
+
+type ColorScheme = Box<dyn Fn(&Selection) + Send>;
+
+/// What the color scheme's thread is asked to do.
+enum Scheme {
+    Write(Selection),
+    /// Answer when all that was asked before is written.
+    Done(mpsc::Sender<()>),
 }
 
 type Job = Box<dyn FnOnce(&mut Worker) + Send>;
@@ -122,15 +139,25 @@ impl Store {
     /// file is read until a page asks.
     #[allow(clippy::new_without_default)] // It reads the environment.
     pub fn new() -> Self {
-        Self::start(Files::new())
+        Self::start(Files::new(), Box::new(sync_color_scheme))
     }
 
-    /// The settings in `dir`, in place of the Midgard config folder. For tests.
+    /// The settings in `dir`, in place of the Midgard config folder, with the installed
+    /// themes under it too. The desktop's color scheme is not touched. For tests.
     pub fn in_dir(dir: impl Into<PathBuf>) -> Self {
-        Self::start(Files::in_dir(dir.into()))
+        Self::in_dir_with_color_scheme(dir, |_| {})
     }
 
-    fn start(files: Files) -> Self {
+    /// As [`Store::in_dir`], but `write` is told of each change of the mode, in place of
+    /// the desktop's color scheme. For tests.
+    pub fn in_dir_with_color_scheme(
+        dir: impl Into<PathBuf>,
+        write: impl Fn(&Selection) + Send + 'static,
+    ) -> Self {
+        Self::start(Files::in_dir(dir.into()), Box::new(write))
+    }
+
+    fn start(files: Files, write: ColorScheme) -> Self {
         let place = files.config.clone();
         let (jobs, queue) = mpsc::channel::<Job>();
         let mut worker = Worker { files, reads: 0 };
@@ -142,7 +169,20 @@ impl Store {
         if let Err(error) = started {
             report(&error);
         }
-        Self { jobs, place }
+        let (color_scheme, queue) = mpsc::channel();
+        // Apart from the thread above, so that a desktop service that hangs holds up no
+        // save. It ends when the last sender is gone.
+        let started = thread::Builder::new()
+            .name("color-scheme".to_owned())
+            .spawn(move || write_color_schemes(&queue, &write));
+        if let Err(error) = started {
+            report(&error);
+        }
+        Self {
+            jobs,
+            place,
+            color_scheme,
+        }
     }
 
     /// One top-level table of `config.toml`, such as `"panel"`.
@@ -161,15 +201,27 @@ impl Store {
         Followed::new(self.clone(), Choice)
     }
 
-    /// Waits until all saves that were asked for have ended, for at most `limit`. Returns
-    /// whether they have. Blocks, so call it only when the window is gone.
+    /// The installed themes.
+    pub fn themes(&self) -> Followed<Themes> {
+        Followed::new(self.clone(), Themes)
+    }
+
+    /// Waits until all saves that were asked for have ended, and the desktop's color
+    /// scheme is written, for at most `limit`. Returns whether they have. Blocks, so call
+    /// it only when the window is gone.
     pub fn finish(&self, limit: Duration) -> bool {
         let (done, wait) = mpsc::channel();
+        let color_scheme = self.color_scheme.clone();
+        // Through the saves' thread, so that it comes after what they ask of the other.
         let job: Job = Box::new(move |_| {
-            let _ = done.send(());
+            let _ = color_scheme.send(Scheme::Done(done));
         });
-        // Without the thread there are no saves to wait for.
-        self.jobs.send(job).is_err() || wait.recv_timeout(limit).is_ok()
+        let _ = self.jobs.send(job);
+        // Without one of the threads there is nothing to wait for: `done` is dropped.
+        !matches!(
+            wait.recv_timeout(limit),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        )
     }
 
     /// Queues `job` now, so the order of the calls is the order of the work. The answer
@@ -219,6 +271,40 @@ impl Worker {
 fn guard<T>(kind: fn(Cause) -> Error, work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     catch_unwind(AssertUnwindSafe(work))
         .unwrap_or_else(|_| Err(kind(cause("the program made a mistake"))))
+}
+
+/// The work of the color scheme's thread. Of the modes that wait, only the newest is
+/// written, so that the color scheme never ends on an older one than `theme.toml`.
+fn write_color_schemes(queue: &mpsc::Receiver<Scheme>, write: &ColorScheme) {
+    while let Ok(first) = queue.recv() {
+        let mut newest: Option<Selection> = None;
+        let mut done = Vec::new();
+        for job in std::iter::once(first).chain(queue.try_iter()) {
+            match job {
+                // `auto` writes nothing, so it does not take the place of a mode that waits.
+                Scheme::Write(next) if next.mode != Preference::Auto || newest.is_none() => {
+                    newest = Some(next);
+                }
+                Scheme::Write(_) => {}
+                Scheme::Done(answer) => done.push(answer),
+            }
+        }
+        if let Some(selection) = newest {
+            // A panic must not end the thread.
+            let _ = catch_unwind(AssertUnwindSafe(|| write(&selection)));
+        }
+        for answer in done {
+            let _ = answer.send(());
+        }
+    }
+}
+
+/// GTK and Qt apps follow this and not `theme.toml`. The change is saved by now, so a
+/// failure is not the page's: it goes to stderr.
+fn sync_color_scheme(selection: &Selection) {
+    if let Err(error) = block_on(system::sync_color_scheme(selection)) {
+        report(&error);
+    }
 }
 
 /// `eprintln!` would panic when stderr is closed.
@@ -310,7 +396,11 @@ pub struct Followed<F: File> {
     newest: u64,
     /// How many saves have not answered yet.
     saving: usize,
+    /// Why the file cannot be read or followed.
     error: Option<Error>,
+    /// Why the last save failed. Kept apart, so that news about the file cannot replace
+    /// it or take it away.
+    failed: Option<Error>,
 }
 
 impl<F: File> Followed<F> {
@@ -323,6 +413,7 @@ impl<F: File> Followed<F> {
             newest: 0,
             saving: 0,
             error: None,
+            failed: None,
         }
     }
 
@@ -331,15 +422,19 @@ impl<F: File> Followed<F> {
         self.value.as_ref()
     }
 
-    /// What went wrong last, to show as a message. A problem with the file goes away when
-    /// the file is mended, and a failed save when the user makes another change.
+    /// What to show as a message: a failed save, or else a problem with the file. A
+    /// failed save stays until the user makes another change or dismisses it. A problem
+    /// with the file goes away when the file is mended.
     pub fn error(&self) -> Option<&Error> {
-        self.error.as_ref()
+        self.failed.as_ref().or(self.error.as_ref())
     }
 
-    /// The user has read the message.
+    /// The user has read the message. A problem with the file that was behind a failed
+    /// save shows next.
     pub fn dismiss(&mut self) {
-        self.error = None;
+        if self.failed.take().is_none() {
+            self.error = None;
+        }
     }
 
     /// The settings now, and again after each change to the file. For the page's
@@ -360,7 +455,7 @@ impl<F: File> Followed<F> {
                 self.saving -= 1;
                 self.take(reading);
                 if let Err(error) = saved {
-                    self.error = Some(error);
+                    self.failed = Some(error);
                 }
             }
             News::NotFollowed(error) => self.error = Some(error),
@@ -395,8 +490,8 @@ impl<F: File> Followed<F> {
         value: Option<F::Value>,
         change: impl FnOnce(&Files) -> Result<(), Error> + Send + 'static,
     ) -> Task<Event<F::Value>> {
-        if self.saving == 0 && matches!(self.error, Some(Error::Save(_))) {
-            self.error = None;
+        if self.saving == 0 {
+            self.failed = None;
         }
         self.value = value;
         self.saving += 1;
@@ -443,8 +538,8 @@ impl Followed<Choice> {
     /// when the save has its turn. So it should set only what the user changed; another
     /// program may have changed the rest.
     ///
-    /// This does not set the light or dark setting of GTK and Qt apps. After a change of
-    /// the mode, a page also calls `midgard::live::system::sync_color_scheme`.
+    /// When the save changes the mode, the desktop's color scheme follows, which GTK and
+    /// Qt apps read. A page has nothing to do for that.
     pub fn save(
         &mut self,
         change: impl Fn(&mut Selection) + Send + 'static,
@@ -453,11 +548,17 @@ impl Followed<Choice> {
         if let Some(shown) = &mut shown {
             change(shown);
         }
+        let color_scheme = self.store.color_scheme.clone();
         self.queue(shown, move |files| {
             let mut selection = file::read_selection(files).map_err(Error::Save)?;
+            let mode = selection.mode;
             change(&mut selection);
             let saved = files.config.save_selection(&selection);
-            saved.map(drop).map_err(|error| Error::Save(cause(error)))
+            saved.map_err(|error| Error::Save(cause(error)))?;
+            if selection.mode != mode {
+                let _ = color_scheme.send(Scheme::Write(selection));
+            }
+            Ok(())
         })
     }
 }
