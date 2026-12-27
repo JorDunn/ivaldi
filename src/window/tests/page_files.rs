@@ -990,6 +990,27 @@ fn what_is_wrong_at_a_control_comes_into_view() {
 }
 
 #[test]
+fn a_key_brings_a_focused_control_back_that_the_pointer_scrolled_away() {
+    let mut trial = Trial::example("");
+    trial.focus(field(SOUNDS));
+    trial.redraw();
+    for offset in [0.0, 100_000.0] {
+        trial.window.scroll(offset);
+        trial.redraw();
+        let control = trial.window.shown().control;
+        let view = trial.window.shown().view;
+        let control = control.expect("the focus stays while the control is out of view");
+        assert!(
+            control.y + control.height <= view.y || control.y >= view.y + view.height,
+            "{control:?} is still in {view:?}"
+        );
+        // A key that the toggle answers.
+        trial.window.key(Named::Space);
+        trial.assert_focus_in(&field(SOUNDS));
+    }
+}
+
+#[test]
 fn browse_asks_for_a_file_with_the_extensions_or_for_a_folder() {
     let mut trial = Trial::example("");
     for (control, want) in [
