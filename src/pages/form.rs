@@ -31,6 +31,9 @@ pub struct Form {
 
 /// A control, and what it shows.
 struct Field {
+    /// The widget id of the control. No two pages have the same one: a late answer to a
+    /// page that was left would otherwise move the page that is open.
+    id: String,
     control: Control,
     /// What a `choice` offers, in the order of the list. The first one is "unset".
     offers: Vec<Offer>,
@@ -101,11 +104,18 @@ pub enum Message {
 }
 
 impl Form {
-    pub fn new(store: &Store, mut model: page::Page) -> Self {
+    /// `place` tells this page apart from the other pages of page files.
+    pub fn new(store: &Store, mut model: page::Page, place: usize) -> Self {
         model.title = clip(&model.title, TITLE);
         let controls = model.sections.iter().flat_map(|section| &section.controls);
         Self {
-            fields: controls.cloned().map(Field::new).collect(),
+            fields: controls
+                .cloned()
+                .enumerate()
+                .map(|(index, control)| {
+                    Field::new(format!("form-{place}-control-{index}"), control)
+                })
+                .collect(),
             table: store.table(&model.table),
             model,
             failed: 0,
@@ -159,10 +169,11 @@ impl Form {
     /// The widget id of the container with the first control of `index`, which is there
     /// whatever the settings are.
     fn first_stop(&self, index: usize) -> String {
-        match self.fields[index].control.kind {
+        let field = &self.fields[index];
+        match field.control.kind {
             // It has an entry or a choice to add, because `choices` is not empty.
-            Kind::List { .. } => row_id(index, 0),
-            _ => control_id(index),
+            Kind::List { .. } => row_id(&field.id, 0),
+            _ => field.id.clone(),
         }
     }
 
@@ -183,7 +194,7 @@ impl Form {
             Err(reason) => {
                 field.draft = Some(draft);
                 field.trouble = Some(format!("Not saved: {reason}"));
-                reveal(note_id(index))
+                reveal(note_id(&self.fields[index].id))
             }
         }
     }
@@ -252,7 +263,7 @@ impl Page for Form {
                 if failed {
                     self.fields[index].unsaved = true;
                     self.failed = index;
-                    return reveal(note_id(index));
+                    return reveal(note_id(&self.fields[index].id));
                 }
             }
             Message::Dismiss => {
@@ -289,7 +300,7 @@ impl Page for Form {
                 let count = self.fields[index].entries.len();
                 if let Some(to) = to.filter(|&to| to < count && from < count) {
                     let save = self.change_list(index, |list| list.swap(from, to));
-                    let next = button_id(index, to, if up { UP } else { DOWN });
+                    let next = button_id(&self.fields[index].id, to, if up { UP } else { DOWN });
                     return Task::batch([save, focus_in(next)]);
                 }
             }
@@ -300,7 +311,7 @@ impl Page for Form {
                     // one before it.
                     let field = &self.fields[index];
                     let rows = field.entries.len() + field.others.len();
-                    let next = row_id(index, at.min(rows.saturating_sub(1)));
+                    let next = row_id(&field.id, at.min(rows.saturating_sub(1)));
                     return Task::batch([save, focus_in(next)]);
                 }
             }
@@ -310,7 +321,7 @@ impl Page for Form {
                     && let Some(choice) = choices.get(choice)
                 {
                     let value = Value::String(choice.value.clone());
-                    let next = row_id(index, field.entries.len());
+                    let next = row_id(&field.id, field.entries.len());
                     let save = self.change_list(index, |list| list.push(value));
                     return Task::batch([save, focus_in(next)]);
                 }
@@ -331,7 +342,7 @@ impl Page for Form {
             }
             Message::Picked(index, Err(trouble)) => {
                 self.fields[index].trouble = Some(trouble);
-                return reveal(note_id(index));
+                return reveal(note_id(&self.fields[index].id));
             }
         }
         Task::none()
@@ -343,7 +354,7 @@ impl Page for Form {
 }
 
 impl Field {
-    fn new(control: Control) -> Self {
+    fn new(id: String, control: Control) -> Self {
         let mut offers = Vec::new();
         if let Kind::Choice {
             choices, default, ..
@@ -364,6 +375,7 @@ impl Field {
             }));
         }
         Self {
+            id,
             control,
             offers,
             reading: Reading::Unset,
@@ -451,23 +463,18 @@ fn unset(control: &Control) -> &str {
 const UP: usize = 0;
 const DOWN: usize = 1;
 
-/// The widget id of a control without the button that resets it.
-fn control_id(index: usize) -> String {
-    format!("control-{index}")
-}
-
-/// The widget id of an entry of a list.
-fn row_id(index: usize, row: usize) -> String {
-    format!("control-{index}-row-{row}")
+/// The widget id of an entry of the list that the control with the id `control` has.
+fn row_id(control: &str, row: usize) -> String {
+    format!("{control}-row-{row}")
 }
 
 /// The widget id of the line that says what is wrong at a control.
-fn note_id(index: usize) -> String {
-    format!("control-{index}-note")
+fn note_id(control: &str) -> String {
+    format!("{control}-note")
 }
 
-fn button_id(index: usize, row: usize, button: usize) -> String {
-    format!("control-{index}-row-{row}-button-{button}")
+fn button_id(control: &str, row: usize, button: usize) -> String {
+    format!("{control}-row-{row}-button-{button}")
 }
 
 #[cfg(test)]

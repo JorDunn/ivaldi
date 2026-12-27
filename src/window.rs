@@ -18,6 +18,7 @@ use iced::widget::{
     Space, column, container, keyed_column, mouse_area, operation, row, scrollable,
 };
 use iced::{Center, Element, Fill, Size, Subscription, Task, window};
+use ivaldi::niri::Places;
 use ivaldi::store::Store;
 use midgard::chrome::{self, ResizeEdge};
 use midgard::live::{self, AppearanceEvent};
@@ -42,8 +43,9 @@ pub fn run() -> iced::Result {
     let font = convert::ui_font(&theme);
     let store = Store::new();
     let settings = store.clone();
+    let places = Places::from_process();
     let closed = iced::application(
-        move || App::start(theme.clone(), &settings, Arc::new(end_program)),
+        move || App::start(theme.clone(), &settings, &places, Arc::new(end_program)),
         App::update,
         App::view,
     )
@@ -131,8 +133,13 @@ enum Message {
 
 impl App {
     /// The window with the built-in pages. The task adds those of the page files.
-    fn start(theme: Arc<Theme>, settings: &Store, end: End) -> (Self, Task<Message>) {
-        let (app, opened) = Self::new(theme, pages::registry(settings), end);
+    fn start(
+        theme: Arc<Theme>,
+        settings: &Store,
+        places: &Places,
+        end: End,
+    ) -> (Self, Task<Message>) {
+        let (app, opened) = Self::new(theme, pages::registry(settings, places), end);
         let late = pages::from_files(settings).map(Message::Late);
         (app, Task::batch([opened, late]))
     }
