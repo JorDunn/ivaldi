@@ -64,13 +64,22 @@ pub trait Page: 'static {
     /// page is left.
     ///
     /// When the window closes, it waits for this task, and for the task of every page
-    /// left before that still runs, for at most [`CLOSE_LIMIT`] (5 seconds) from the
-    /// request, and then closes all the same. It runs this method once: a second request
-    /// to close does nothing. Meanwhile the controls of the page do nothing. It does not
-    /// wait for a task that [`update`](Page::update) returns, so put all the work, such
-    /// as a save, in the task returned here. Work on a thread for blocking calls that
-    /// never returns cannot keep the window open, but it can keep the program from
-    /// ending.
+    /// left before that still runs. It runs this method once: a second request to close
+    /// does nothing. Meanwhile the controls of the page do nothing. It does not wait for
+    /// a task that [`update`](Page::update) returns, so put all the work, such as a save,
+    /// in the task returned here.
+    ///
+    /// The wait has a limit: [`CLOSE_LIMIT`] (5 seconds) after the window gets the
+    /// request, the program ends, and all work that still runs is cut off. The limit
+    /// holds when the work never ends, panics or blocks its thread, and when this method
+    /// itself never returns. A task that panics never counts as ended, so a later close
+    /// takes until the limit, even when the page was left long before.
+    ///
+    /// The limit starts only when the request reaches the window. The compositor's
+    /// request arrives as a message, and tasks that block their threads can hold up every
+    /// message, so a task must do blocking work on a thread of its own. A panic in this
+    /// task also stops the [`opened`](Page::opened) task of the page that replaces it,
+    /// and a panic in this method ends the program.
     fn left(&mut self) -> Task<Self::Message> {
         Task::none()
     }

@@ -1,15 +1,20 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Barrier, Mutex, mpsc};
+use std::task::{Context, Poll, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use iced::advanced::{clipboard, subscription};
-use iced::futures::channel::oneshot;
+use iced::futures::channel::{mpsc as async_mpsc, oneshot};
 use iced::futures::executor::block_on;
+use iced::futures::future::{Either, select};
 use iced::futures::{StreamExt, stream};
 use iced::widget::button;
 use iced::{Event, Font, Pixels, mouse};
 use iced_test::core::renderer::{Headless, Style};
+use iced_test::runtime::futures::Runtime;
 use iced_test::runtime::user_interface::{Cache, UserInterface};
 use iced_test::runtime::{Action, task, window as window_task};
 use iced_test::simulator;
@@ -116,6 +121,120 @@ fn hanging_save() -> Task<&'static str> {
     Task::future(std::future::pending())
 }
 
+fn panicking_save() -> Task<&'static str> {
+    Task::future(async { panic!("a test page's save fails") })
+}
+
+/// What iced sends to the UI thread.
+type Sent = Action<Message>;
+
+/// The window's messages and tasks on iced's own runtime, with its worker threads, where
+/// [`Harness`] runs everything on the test's thread. It has no widgets.
+struct Live {
+    app: App,
+    log: Log,
+    runtime: Runtime<iced::executor::Default, async_mpsc::Sender<Sent>, Sent>,
+    /// `None` when the time limit would end the program.
+    sent: mpsc::Receiver<Option<Sent>>,
+    window: window::Id,
+    closed: bool,
+}
+
+impl Live {
+    /// Two pages, the first one open.
+    fn leaving_each(first: Last, second: Last, close_limit: Duration) -> Self {
+        let log = Log::default();
+        let page = |title, last| {
+            entry(LeavingPage {
+                title,
+                log: log.clone(),
+                last,
+            })
+        };
+        let pages = vec![page("Displays", first), page("Sound", second)];
+        let (to_ui, sent) = mpsc::channel();
+        let end = to_ui.clone();
+        let end = Arc::new(move || drop(end.send(None)));
+        let (mut app, _) = App::new(Arc::new(Theme::default()), pages, end);
+        app.close_limit = close_limit;
+
+        // Like iced's `Proxy`, a task on the same runtime passes everything on.
+        let (sender, mut receiver) = async_mpsc::channel(100);
+        let executor = iced::executor::Default::new().expect("the runtime starts");
+        executor.spawn(async move {
+            while let Some(action) = receiver.next().await {
+                let _ = to_ui.send(Some(action));
+            }
+        });
+        Self {
+            app,
+            log,
+            runtime: Runtime::new(executor, sender),
+            sent,
+            window: window::Id::unique(),
+            closed: false,
+        }
+    }
+
+    /// What `update` in iced_winit does: each task is polled here until it has to wait,
+    /// and is then spawned. The subscriptions follow.
+    fn send(&mut self, message: Message) {
+        let task = self.runtime.enter(|| self.app.update(message));
+        let mut ready = Vec::new();
+        if let Some(mut actions) = task::into_stream(task) {
+            let mut context = Context::from_waker(Waker::noop());
+            loop {
+                match self.runtime.enter(|| actions.poll_next_unpin(&mut context)) {
+                    Poll::Ready(Some(action)) => ready.push(action),
+                    Poll::Ready(None) => break,
+                    Poll::Pending => {
+                        self.runtime.run(actions);
+                        break;
+                    }
+                }
+            }
+        }
+        let events = self.app.events().map(Action::Output);
+        self.runtime.track(subscription::into_recipes(events));
+        for action in ready {
+            self.act(action);
+        }
+    }
+
+    fn act(&mut self, action: Sent) {
+        match action {
+            Action::Output(message) => self.send(message),
+            Action::Window(window_task::Action::GetLatest(reply)) => {
+                let _ = reply.send(Some(self.window));
+            }
+            Action::Window(window_task::Action::Close(id)) => {
+                assert_eq!(id, self.window);
+                self.log.borrow_mut().push("closed".to_owned());
+                self.closed = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs until the window is closed. The wait is far longer than any limit in the
+    /// tests, so that only a window that stays open reaches it.
+    fn run_until_closed(&mut self) {
+        while !self.closed {
+            let action = self
+                .sent
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the window stays open");
+            match action {
+                Some(action) => self.act(action),
+                None => {
+                    self.log.borrow_mut().push("closed".to_owned());
+                    self.closed = true;
+                }
+            }
+        }
+    }
+}
+
 /// The window without a display. It runs widget operations and messages, and keeps the
 /// window actions in `window_actions`.
 struct Harness {
@@ -125,6 +244,8 @@ struct Harness {
     renderer: iced::Renderer,
     window_actions: usize,
     window: window::Id,
+    /// Gets a value when the time limit would end the program.
+    ended: async_mpsc::UnboundedReceiver<()>,
     closed: bool,
 }
 
@@ -153,7 +274,9 @@ impl Harness {
             Some("tiny-skia"),
         ))
         .expect("the software renderer needs no display");
-        let (app, opened) = App::new(Arc::new(theme), pages);
+        let (end, ended) = async_mpsc::unbounded();
+        let end = Arc::new(move || drop(end.unbounded_send(())));
+        let (app, opened) = App::new(Arc::new(theme), pages, end);
         let mut harness = Self {
             app,
             log,
@@ -161,6 +284,7 @@ impl Harness {
             renderer,
             window_actions: 0,
             window: window::Id::unique(),
+            ended,
             closed: false,
         };
         harness.run(opened);
@@ -192,8 +316,21 @@ impl Harness {
         };
         // Nothing runs after the window is closed, as in the program.
         while !self.closed {
-            let Some(action) = block_on(actions.next()) else {
-                break;
+            let action = match block_on(select(actions.next(), self.ended.next())) {
+                Either::Left((Some(action), _)) => action,
+                // A closing window stays until its last task ends or the limit passes.
+                Either::Left((None, _)) if !self.app.closing => break,
+                Either::Left((None, ended)) => {
+                    block_on(ended);
+                    self.log.borrow_mut().push("closed".to_owned());
+                    self.closed = true;
+                    break;
+                }
+                Either::Right(_) => {
+                    self.log.borrow_mut().push("closed".to_owned());
+                    self.closed = true;
+                    break;
+                }
             };
             match action {
                 Action::Output(message) => self.send(message),
@@ -505,7 +642,7 @@ fn a_theme_change_restyles_the_open_window() {
 #[test]
 fn about_is_the_first_page_and_shows_the_version_and_the_theme() {
     let theme = Theme::classic(Mode::Dark);
-    let (app, _) = App::new(Arc::new(theme.clone()), pages::registry());
+    let (app, _) = App::new(Arc::new(theme.clone()), pages::registry(), Arc::new(|| {}));
     assert_eq!(app.pages[0].title(), "About");
     let mut ui = simulator::simulator(app.view());
     for shown in [env!("CARGO_PKG_VERSION"), theme.name.as_str(), "Dark"] {
@@ -628,4 +765,132 @@ fn the_compositors_close_request_asks_the_window_to_close() {
         })
         .collect();
     assert!(matches!(messages[..], [Message::Close]));
+}
+
+#[test]
+fn a_task_that_panics_cannot_keep_the_window_open() {
+    let limit = Duration::from_millis(50);
+    let mut live = Live::leaving_each(panicking_save, quick_save, limit);
+    live.send(Message::Close);
+    live.run_until_closed();
+    assert_eq!(live.log.take(), ["Displays left", "closed"]);
+}
+
+#[test]
+fn a_task_that_blocks_its_thread_cannot_keep_the_window_open() {
+    static BUSY: Mutex<()> = Mutex::new(());
+    fn blocking_save() -> Task<&'static str> {
+        Task::future(async {
+            drop(BUSY.lock());
+            "saved"
+        })
+    }
+    let limit = Duration::from_millis(50);
+    let mut live = Live::leaving_each(blocking_save, quick_save, limit);
+    // The save blocks until this is dropped, which is before `live` waits for its threads.
+    let _busy = BUSY.lock();
+    live.send(Message::Close);
+    live.run_until_closed();
+    assert_eq!(live.log.take(), ["Displays left", "closed"]);
+}
+
+#[test]
+fn a_task_that_sends_a_message_and_then_blocks_cannot_keep_the_window_open() {
+    static BUSY: Mutex<()> = Mutex::new(());
+    fn blocking_save() -> Task<&'static str> {
+        let steps = stream::iter(["started", "saved"]).map(|step| {
+            if step == "saved" {
+                drop(BUSY.lock());
+            }
+            step
+        });
+        Task::run(steps, |step| step)
+    }
+    let limit = Duration::from_millis(50);
+    let mut live = Live::leaving_each(blocking_save, quick_save, limit);
+    let _busy = BUSY.lock();
+    live.send(Message::Close);
+    live.run_until_closed();
+    // The blocked thread may hold up the message, but not the limit.
+    assert_eq!(live.log.take().last().map(String::as_str), Some("closed"));
+}
+
+#[test]
+fn a_task_of_a_page_left_before_that_panicked_cannot_keep_the_window_open() {
+    let limit = Duration::from_millis(50);
+    let mut live = Live::leaving_each(panicking_save, quick_save, limit);
+    live.send(Message::Open(1));
+    live.send(Message::Close);
+    live.run_until_closed();
+    assert_eq!(
+        live.log.take(),
+        ["Displays left", "Sound left", "Sound got saved", "closed"]
+    );
+}
+
+#[test]
+fn a_task_that_ends_on_the_real_runtime_closes_the_window_before_the_limit() {
+    let mut live = Live::leaving_each(slow_save, quick_save, Duration::from_secs(600));
+    live.send(Message::Close);
+    live.run_until_closed();
+    assert_eq!(
+        live.log.take(),
+        ["Displays left", "Displays got saved", "closed"]
+    );
+}
+
+/// Runs itself in a second process, because the time limit ends the program.
+#[test]
+fn a_blocked_thread_cannot_keep_the_program_running_after_the_limit() {
+    const CHILD: &str = "IVALDI_TEST_CHILD";
+    const NAME: &str =
+        "window::tests::a_blocked_thread_cannot_keep_the_program_running_after_the_limit";
+    static BLOCKED: Barrier = Barrier::new(2);
+    fn endless_save() -> Task<&'static str> {
+        Task::future(async {
+            BLOCKED.wait();
+            loop {
+                thread::park();
+            }
+        })
+    }
+    if std::env::var_os(CHILD).is_some() {
+        let limit = Duration::from_millis(50);
+        let mut live = Live::leaving_each(endless_save, quick_save, limit);
+        live.app.end = Arc::new(end_program);
+        live.send(Message::Open(1));
+        BLOCKED.wait();
+        live.send(Message::Close);
+        // The runtime waits here for the blocked thread, as it does when iced ends.
+        drop(live);
+        unreachable!("the runtime does not wait for the blocked thread");
+    }
+    let program = std::env::current_exe().expect("the test has a program");
+    let output = assert_cmd::Command::new(program)
+        .args([NAME, "--exact", "--nocapture"])
+        .env(CHILD, "1")
+        .timeout(Duration::from_secs(20))
+        .output()
+        .expect("the second process starts");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("closed before the work"), "{stderr}");
+}
+
+#[test]
+fn the_limit_also_holds_when_the_method_of_the_page_does_not_return() {
+    static ENDED: AtomicBool = AtomicBool::new(false);
+    fn waits_on_the_ui_thread() -> Task<&'static str> {
+        let start = Instant::now();
+        while !ENDED.load(Ordering::SeqCst) {
+            assert!(start.elapsed() < Duration::from_secs(20), "no limit");
+            thread::sleep(Duration::from_millis(5));
+        }
+        Task::none()
+    }
+    let limit = Duration::from_millis(50);
+    let mut live = Live::leaving_each(waits_on_the_ui_thread, quick_save, limit);
+    live.app.end = Arc::new(|| ENDED.store(true, Ordering::SeqCst));
+    live.send(Message::Close);
+    assert!(ENDED.load(Ordering::SeqCst));
 }

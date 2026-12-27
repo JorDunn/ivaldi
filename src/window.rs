@@ -5,11 +5,12 @@
 #[cfg(test)]
 mod tests;
 
+use std::io::{self, Write};
+use std::process;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use iced::futures::channel::oneshot;
 use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{
@@ -38,7 +39,7 @@ pub fn run() -> iced::Result {
     let theme = live::initial();
     let font = convert::ui_font(&theme);
     iced::application(
-        move || App::new(theme.clone(), pages::registry()),
+        move || App::new(theme.clone(), pages::registry(), Arc::new(end_program)),
         App::update,
         App::view,
     )
@@ -72,6 +73,9 @@ fn window_settings() -> window::Settings {
     }
 }
 
+/// What a closing window does at the time limit.
+type End = Arc<dyn Fn() + Send + Sync>;
+
 struct App {
     theme: Arc<Theme>,
     pages: Vec<Entry>,
@@ -80,6 +84,8 @@ struct App {
     search: String,
     /// How long a closing window waits for the tasks of the pages that were left.
     close_limit: Duration,
+    /// Ends the program at `close_limit`, from a thread of its own.
+    end: End,
     /// The window was asked to close and waits for those tasks.
     closing: bool,
     /// How many of those tasks still run.
@@ -107,20 +113,19 @@ enum Message {
     Close,
     /// The task of a page that was left has ended.
     Left,
-    /// A closing window has waited long enough.
-    TimeUp,
     /// A control of a page in a window that is closing.
     Ignored,
 }
 
 impl App {
-    fn new(theme: Arc<Theme>, pages: Vec<Entry>) -> (Self, Task<Message>) {
+    fn new(theme: Arc<Theme>, pages: Vec<Entry>, end: End) -> (Self, Task<Message>) {
         let mut app = Self {
             theme,
             pages,
             open: 0,
             search: String::new(),
             close_limit: pages::CLOSE_LIMIT,
+            end,
             closing: false,
             leaving: 0,
         };
@@ -170,7 +175,6 @@ impl App {
                     return close_window();
                 }
             }
-            Message::TimeUp => return close_window(),
             Message::Ignored => {}
         }
         Task::none()
@@ -193,23 +197,19 @@ impl App {
             .chain(Task::done(Message::Left))
     }
 
-    /// Leaves the open page, and closes the window when the tasks of all pages that were
-    /// left have ended or the time limit passes, whichever is first.
+    /// Leaves the open page. The window closes when the tasks of all pages that were left
+    /// have ended, or the program ends at the time limit, whichever is first.
     fn close(&mut self) -> Task<Message> {
         self.closing = true;
-        let left = self.leave();
-        let limit = self.close_limit;
-        // A thread and not an async timer, so that it needs no timer driver.
-        let late = Task::future(async move {
-            let (up, wait) = oneshot::channel();
-            thread::spawn(move || {
-                thread::sleep(limit);
-                let _ = up.send(());
-            });
-            let _ = wait.await;
-            Message::TimeUp
+        // The limit cannot be a message or a task. A page that panics or blocks a thread
+        // can stop those, and iced waits for blocked threads before the window goes away.
+        // It starts before the page is told, so it also covers `Page::left` itself.
+        let (limit, end) = (self.close_limit, self.end.clone());
+        thread::spawn(move || {
+            thread::sleep(limit);
+            end();
         });
-        Task::batch([left, late])
+        self.leave()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -368,6 +368,16 @@ impl App {
             .height(Fill)
             .into()
     }
+}
+
+/// Ends the program, and with it the window, when a page's work outlasts the time limit.
+fn end_program() {
+    // `eprintln!` panics when it cannot write, and then the program would not end.
+    let _ = writeln!(
+        io::stderr(),
+        "ivaldi: closed before the work of a page had ended"
+    );
+    process::exit(1);
 }
 
 fn close_window() -> Task<Message> {
