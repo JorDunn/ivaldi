@@ -1,3 +1,4 @@
+mod niri;
 mod page_files;
 
 use std::cell::RefCell;
@@ -21,7 +22,7 @@ use iced::{Event, Font, Pixels, Rectangle, Vector, mouse};
 use iced_test::core::renderer::{Headless, Style};
 use iced_test::runtime::futures::Runtime;
 use iced_test::runtime::user_interface::{Cache, UserInterface};
-use iced_test::runtime::{Action, task, window as window_task};
+use iced_test::runtime::{Action, clipboard as clipboard_task, task, window as window_task};
 use iced_test::simulator;
 use midgard::theme::Mode;
 use midgard::widget::{self, SidebarEntry};
@@ -249,6 +250,8 @@ struct Harness {
     cache: Cache,
     renderer: iced::Renderer,
     window_actions: usize,
+    /// What was put on the clipboard, in order.
+    copied: Vec<String>,
     window: window::Id,
     /// Gets a value when the time limit would end the program.
     ended: async_mpsc::UnboundedReceiver<()>,
@@ -289,6 +292,7 @@ impl Harness {
             cache: Cache::default(),
             renderer,
             window_actions: 0,
+            copied: Vec::new(),
             window: window::Id::unique(),
             ended,
             closed: false,
@@ -361,6 +365,9 @@ impl Harness {
                     self.closed = true;
                 }
                 Action::Window(_) => self.window_actions += 1,
+                Action::Clipboard(clipboard_task::Action::Write { contents, .. }) => {
+                    self.copied.push(contents);
+                }
                 _ => {}
             }
         }
@@ -651,7 +658,7 @@ fn a_theme_change_restyles_the_open_window() {
 fn about_is_the_first_page_and_shows_the_version_and_the_theme() {
     let theme = Theme::classic(Mode::Dark);
     let dir = tempfile::tempdir().unwrap();
-    let pages = pages::registry(&Store::in_dir(dir.path()));
+    let pages = pages::registry(&Store::in_dir(dir.path()), &Places::in_dir(dir.path()));
     let (app, _) = App::new(Arc::new(theme.clone()), pages, Arc::new(|| {}));
     assert_eq!(app.pages[0].title(), "About");
     let mut ui = simulator::simulator(app.view());
