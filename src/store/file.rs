@@ -6,14 +6,15 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use iced::futures::StreamExt;
 use iced::futures::channel::mpsc;
 use midgard::theme::paths::Env;
-use midgard::theme::{Selection, ThemeError};
+use midgard::theme::{Catalog, Mode, ResolveOptions, Selection, Theme, ThemeError};
 use midgard_config::{Config, ConfigError, Loaded, Watcher};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer, IgnoredAny};
@@ -38,12 +39,19 @@ impl Files {
         }
     }
 
+    /// Everything is under `dir`, the places for installed and system-wide files too, so
+    /// that a test sees nothing of the machine that it runs on.
     pub(super) fn in_dir(dir: PathBuf) -> Self {
+        let under = |name: &str| Some(dir.join(name).into_os_string());
         Self {
             config: Config::in_dir(&dir),
             env: Env {
+                xdg_config_home: None,
+                xdg_config_dirs: under("xdg-config"),
+                xdg_data_home: under("xdg-data-home"),
+                xdg_data_dirs: under("xdg-data"),
+                home: None,
                 midgard_config_dir: Some(dir.into_os_string()),
-                ..Env::from_process()
             },
         }
     }
@@ -123,23 +131,105 @@ impl File for Choice {
     }
 
     fn watch(&self, files: &Files) -> Signal {
-        Signal::Look(changes(files.env.selection_files()))
+        let chosen = files.env.selection_files();
+        // The first one that exists, as `Selection::read` takes it.
+        Signal::Look(changes(move || {
+            let found = chosen.iter().enumerate();
+            found
+                .filter_map(|(index, file)| Some((index, stamp(file)?)))
+                .next()
+        }))
+    }
+}
+
+/// The installed themes, the user's own and the built-in ones included.
+#[derive(Clone, Hash)]
+pub struct Themes;
+
+/// One installed theme.
+#[derive(Debug, Clone)]
+pub struct Installed {
+    pub id: String,
+    /// The theme as it looks, or why it does not load.
+    pub looks: Result<Arc<Looks>, Arc<str>>,
+}
+
+/// A theme that loads, in both modes.
+#[derive(Debug)]
+pub struct Looks {
+    light: Theme,
+    dark: Theme,
+}
+
+impl Looks {
+    pub fn in_mode(&self, mode: Mode) -> &Theme {
+        match mode {
+            Mode::Light => &self.light,
+            Mode::Dark => &self.dark,
+        }
+    }
+}
+
+impl File for Themes {
+    type Value = Vec<Installed>;
+
+    fn read(&self, files: &Files) -> Result<Vec<Installed>, Error> {
+        let catalog = Catalog::discover_in(&files.env);
+        let load = |id: &str| {
+            let file = catalog.load(id)?;
+            // Both modes, as the apps do: a theme that is broken in one is refused.
+            let resolve = |mode| {
+                let options = ResolveOptions {
+                    mode,
+                    reduce_motion: false,
+                };
+                Theme::resolve(&file, options)
+            };
+            Ok(Arc::new(Looks {
+                light: resolve(Mode::Light)?,
+                dark: resolve(Mode::Dark)?,
+            }))
+        };
+        let installed = |id: &str| Installed {
+            id: id.to_owned(),
+            looks: load(id).map_err(|error: ThemeError| reason(&error).into()),
+        };
+        Ok(catalog.ids().map(installed).collect())
+    }
+
+    fn watch(&self, files: &Files) -> Signal {
+        let dirs = files.env.theme_dirs();
+        Signal::Look(changes(move || {
+            let mut found: Vec<_> = dirs
+                .iter()
+                .filter_map(|dir| fs::read_dir(dir).ok())
+                .flatten()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|end| end == "toml"))
+                .filter_map(|path| stamp(&path).map(|stamp| (path, stamp)))
+                .collect();
+            found.sort();
+            found
+        }))
     }
 }
 
 pub(super) fn read_selection(files: &Files) -> Result<Selection, Cause> {
-    Selection::read(&files.env).map_err(|error| {
+    Selection::read(&files.env).map_err(|error| cause(format!("theme.toml: {}", reason(&error))))
+}
+
+/// What is wrong with a theme file, on one line.
+fn reason(error: &ThemeError) -> String {
+    match error {
         // The text of a parse error is a drawing of several lines. The first says where.
-        let text = match &error {
-            ThemeError::Parse(parse) => {
-                let text = parse.to_string();
-                let place = text.lines().next().unwrap_or_default();
-                format!("{place}: {}", parse.message())
-            }
-            _ => error.to_string(),
-        };
-        cause(format!("theme.toml: {text}"))
-    })
+        ThemeError::Parse(parse) => {
+            let text = parse.to_string();
+            let place = text.lines().next().unwrap_or_default();
+            format!("{place}: {}", parse.message())
+        }
+        _ => error.to_string(),
+    }
 }
 
 /// Says when to read the file again. It never carries the settings: only the store's
@@ -182,26 +272,32 @@ impl<'de> Deserialize<'de> for Touched {
     }
 }
 
-/// Reports changes to the first of `files` that exists, until the receiver is dropped.
+/// The device, inode, length and times of a file.
+type Stamp = (u64, u64, u64, (i64, i64, i64, i64));
+
+fn stamp(file: &Path) -> Option<Stamp> {
+    let file = fs::metadata(file).ok()?;
+    let time = (
+        file.mtime(),
+        file.mtime_nsec(),
+        file.ctime(),
+        file.ctime_nsec(),
+    );
+    Some((file.dev(), file.ino(), file.len(), time))
+}
+
+/// Reports each time that `look` gives something new, until the receiver is dropped.
 ///
-/// The library follows `config.toml`, but for `theme.toml` it reports only changes to the
-/// theme that comes out. It says nothing when the mode goes from `auto` to the mode that
-/// the system has. So this looks at the file's time, a few times a second, while a page
-/// that shows the choice is open.
-fn changes(files: Vec<PathBuf>) -> mpsc::Receiver<()> {
+/// The library follows `config.toml`, but for `theme.toml` and the theme files it reports
+/// only changes to the theme that comes out. It says nothing when the mode goes from
+/// `auto` to the mode that the system has, or when a theme that is not in use appears. So
+/// this looks at the files' times, a few times a second, while a page that shows them is
+/// open.
+fn changes<S>(look: impl Fn() -> S + Send + 'static) -> mpsc::Receiver<()>
+where
+    S: Clone + PartialEq + Send + 'static,
+{
     let (mut out, changes) = mpsc::channel(1);
-    let look = move || {
-        files.iter().enumerate().find_map(|(index, file)| {
-            let file = fs::metadata(file).ok()?;
-            let time = (
-                file.mtime(),
-                file.mtime_nsec(),
-                file.ctime(),
-                file.ctime_nsec(),
-            );
-            Some((index, file.dev(), file.ino(), file.len(), time))
-        })
-    };
     let run = move || {
         let mut reported = None;
         let mut last = None;
@@ -210,7 +306,7 @@ fn changes(files: Vec<PathBuf>) -> mpsc::Receiver<()> {
             // Seen twice, so no program is in the middle of a save. The first look counts
             // as a change, because the file was read before it.
             if now == last && now != reported {
-                reported = now;
+                reported.clone_from(&now);
                 // When there is no room, a report that nobody has read yet is waiting.
                 let _ = out.try_send(());
             }
@@ -219,7 +315,7 @@ fn changes(files: Vec<PathBuf>) -> mpsc::Receiver<()> {
         }
     };
     let started = thread::Builder::new()
-        .name("theme-choice".to_owned())
+        .name("theme-files".to_owned())
         .spawn(run);
     if let Err(error) = started {
         super::report(&error);

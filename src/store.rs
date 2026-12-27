@@ -5,6 +5,7 @@
 //!
 //! - [`Store::table`]: one table of the shared `config.toml`, as the page's own type.
 //! - [`Store::selection`]: the theme, the mode and the motion setting in `theme.toml`.
+//! - [`Store::themes`]: the installed themes. Nothing saves them.
 //!
 //! `midgard-config` and `midgard-theme` decide where the files are and how they are
 //! changed. Nothing here knows a path.
@@ -96,14 +97,16 @@ use std::thread;
 use std::time::Duration;
 
 use iced::futures::channel::{mpsc as async_mpsc, oneshot};
+use iced::futures::executor::block_on;
 use iced::futures::{SinkExt, Stream};
 use iced::{Subscription, Task, stream};
+use midgard::live::system;
 use midgard::theme::Selection;
 use midgard_config::{Config, Edit};
 use serde::de::DeserializeOwned;
 
 use file::Files;
-pub use file::{Choice, File, Table};
+pub use file::{Choice, File, Installed, Looks, Table, Themes};
 
 /// The user's settings files, and the thread that reads and saves them.
 ///
@@ -114,7 +117,14 @@ pub struct Store {
     jobs: mpsc::Sender<Job>,
     /// Tells the subscriptions of two stores apart.
     place: Config,
+    /// Tells the desktop's color scheme of a new mode.
+    color_scheme: ColorScheme,
 }
+
+type ColorScheme = Arc<dyn Fn(&Selection) + Send + Sync>;
+
+/// What a job still has to do when its answer is out.
+type After = Option<Box<dyn FnOnce()>>;
 
 type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 
@@ -123,15 +133,25 @@ impl Store {
     /// file is read until a page asks.
     #[allow(clippy::new_without_default)] // It reads the environment.
     pub fn new() -> Self {
-        Self::start(Files::new())
+        Self::start(Files::new(), Arc::new(sync_color_scheme))
     }
 
-    /// The settings in `dir`, in place of the Midgard config folder. For tests.
+    /// The settings in `dir`, in place of the Midgard config folder, with the installed
+    /// themes under it too. The desktop's color scheme is not touched. For tests.
     pub fn in_dir(dir: impl Into<PathBuf>) -> Self {
-        Self::start(Files::in_dir(dir.into()))
+        Self::in_dir_with_color_scheme(dir, |_| {})
     }
 
-    fn start(files: Files) -> Self {
+    /// As [`Store::in_dir`], but `write` is told of each change of the mode, in place of
+    /// the desktop's color scheme. For tests.
+    pub fn in_dir_with_color_scheme(
+        dir: impl Into<PathBuf>,
+        write: impl Fn(&Selection) + Send + Sync + 'static,
+    ) -> Self {
+        Self::start(Files::in_dir(dir.into()), Arc::new(write))
+    }
+
+    fn start(files: Files, color_scheme: ColorScheme) -> Self {
         let place = files.config.clone();
         let (jobs, queue) = mpsc::channel::<Job>();
         let mut worker = Worker { files, reads: 0 };
@@ -143,7 +163,11 @@ impl Store {
         if let Err(error) = started {
             report(&error);
         }
-        Self { jobs, place }
+        Self {
+            jobs,
+            place,
+            color_scheme,
+        }
     }
 
     /// One top-level table of `config.toml`, such as `"panel"`.
@@ -160,6 +184,11 @@ impl Store {
     /// The theme, the mode and the motion setting that the user chose.
     pub fn selection(&self) -> Followed<Choice> {
         Followed::new(self.clone(), Choice)
+    }
+
+    /// The installed themes.
+    pub fn themes(&self) -> Followed<Themes> {
+        Followed::new(self.clone(), Themes)
     }
 
     /// Waits until all saves that were asked for have ended, for at most `limit`. Returns
@@ -179,8 +208,24 @@ impl Store {
         &self,
         job: impl FnOnce(&mut Worker) -> R + Send + 'static,
     ) -> oneshot::Receiver<R> {
+        self.ask_then(|worker| (job(worker), None))
+    }
+
+    /// [`Store::ask`] for a job that has more to do once it has answered. The next job,
+    /// and so [`Store::finish`], waits for that too.
+    fn ask_then<R: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Worker) -> (R, After) + Send + 'static,
+    ) -> oneshot::Receiver<R> {
         let (answer, wait) = oneshot::channel();
-        let job: Job = Box::new(move |worker| drop(answer.send(job(worker))));
+        let job: Job = Box::new(move |worker| {
+            let (result, after) = job(worker);
+            let _ = answer.send(result);
+            // A panic here must not end the thread either.
+            if let Some(after) = after {
+                let _ = catch_unwind(AssertUnwindSafe(after));
+            }
+        });
         let _ = self.jobs.send(job);
         wait
     }
@@ -205,13 +250,17 @@ impl Worker {
     fn save<F: File>(
         &mut self,
         file: &F,
-        change: impl FnOnce(&Files) -> Result<(), Error>,
-    ) -> Event<F::Value> {
-        let saved = guard(Error::Save, || change(&self.files));
+        change: impl FnOnce(&Files) -> Result<After, Error>,
+    ) -> (Event<F::Value>, After) {
+        let mut after = None;
+        let saved = guard(Error::Save, || {
+            after = change(&self.files)?;
+            Ok(())
+        });
         if let Err(error) = &saved {
             report(error);
         }
-        Event(News::Saved(saved, self.read(file)))
+        (Event(News::Saved(saved, self.read(file))), after)
     }
 }
 
@@ -220,6 +269,14 @@ impl Worker {
 fn guard<T>(kind: fn(Cause) -> Error, work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     catch_unwind(AssertUnwindSafe(work))
         .unwrap_or_else(|_| Err(kind(cause("the program made a mistake"))))
+}
+
+/// GTK and Qt apps follow this and not `theme.toml`. The change is saved by now, so a
+/// failure is not the page's: it goes to stderr.
+fn sync_color_scheme(selection: &Selection) {
+    if let Err(error) = block_on(system::sync_color_scheme(selection)) {
+        report(&error);
+    }
 }
 
 /// `eprintln!` would panic when stderr is closed.
@@ -403,7 +460,7 @@ impl<F: File> Followed<F> {
     fn queue(
         &mut self,
         value: Option<F::Value>,
-        change: impl FnOnce(&Files) -> Result<(), Error> + Send + 'static,
+        change: impl FnOnce(&Files) -> Result<After, Error> + Send + 'static,
     ) -> Task<Event<F::Value>> {
         if self.saving == 0 {
             self.failed = None;
@@ -412,7 +469,9 @@ impl<F: File> Followed<F> {
         self.saving += 1;
         let file = self.file.clone();
         // Queued here and not in the task, which iced may run in another order or drop.
-        let answer = self.store.ask(move |worker| worker.save(&file, change));
+        let answer = self
+            .store
+            .ask_then(move |worker| worker.save(&file, change));
         Task::future(async move {
             answer.await.unwrap_or_else(|_| {
                 let error = Error::Save(no_thread());
@@ -440,7 +499,8 @@ where
         let table = self.file.name.clone();
         self.queue(Some(value), move |files| {
             let saved = edit(files.config.edit(&table)).save();
-            saved.map(drop).map_err(|error| Error::Save(cause(error)))
+            saved.map_err(|error| Error::Save(cause(error)))?;
+            Ok(None)
         })
     }
 }
@@ -453,8 +513,8 @@ impl Followed<Choice> {
     /// when the save has its turn. So it should set only what the user changed; another
     /// program may have changed the rest.
     ///
-    /// This does not set the light or dark setting of GTK and Qt apps. After a change of
-    /// the mode, a page also calls `midgard::live::system::sync_color_scheme`.
+    /// When the save changes the mode, the desktop's color scheme follows, which GTK and
+    /// Qt apps read. A page has nothing to do for that.
     pub fn save(
         &mut self,
         change: impl Fn(&mut Selection) + Send + 'static,
@@ -463,11 +523,16 @@ impl Followed<Choice> {
         if let Some(shown) = &mut shown {
             change(shown);
         }
+        let color_scheme = self.store.color_scheme.clone();
         self.queue(shown, move |files| {
             let mut selection = file::read_selection(files).map_err(Error::Save)?;
+            let mode = selection.mode;
             change(&mut selection);
             let saved = files.config.save_selection(&selection);
-            saved.map(drop).map_err(|error| Error::Save(cause(error)))
+            saved.map_err(|error| Error::Save(cause(error)))?;
+            let after = (selection.mode != mode)
+                .then(|| Box::new(move || color_scheme(&selection)) as Box<dyn FnOnce()>);
+            Ok(after)
         })
     }
 }

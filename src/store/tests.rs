@@ -396,6 +396,104 @@ fn a_file_that_is_still_broken_shows_after_the_failed_save_is_dismissed() {
     assert_eq!(page.error(), "");
 }
 
+/// A store that records the modes that would go to the desktop's color scheme.
+fn recorded(dir: &TempDir) -> (Store, Receiver<Preference<Mode>>) {
+    let (told, modes) = channel();
+    let store = Store::in_dir_with_color_scheme(dir.path(), move |choice| {
+        let _ = told.send(choice.mode);
+    });
+    (store, modes)
+}
+
+fn save_choice(page: &mut Page<Choice>, change: impl Fn(&mut Selection) + Send + 'static) {
+    let save = page.followed.save(change);
+    page.run(save);
+    page.until_saved();
+}
+
+#[test]
+fn only_a_saved_change_of_the_mode_goes_to_the_color_scheme() {
+    let (dir, _) = folder(&[("theme.toml", "mode = \"light\"\n")]);
+    let (store, modes) = recorded(&dir);
+    let mut page = Page::open(store.selection());
+    save_choice(&mut page, |choice| "classic".clone_into(&mut choice.theme));
+    save_choice(&mut page, |choice| {
+        choice.reduce_motion = Preference::Fixed(true);
+    });
+    // Saves nothing: the id is not one.
+    save_choice(&mut page, |choice| {
+        choice.mode = Preference::Fixed(Mode::Dark);
+        "Not An Id".clone_into(&mut choice.theme);
+    });
+    save_choice(&mut page, |choice| {
+        choice.mode = Preference::Fixed(Mode::Dark)
+    });
+    save_choice(&mut page, |choice| choice.mode = Preference::Auto);
+    assert!(store.finish(LIMIT));
+    let modes: Vec<_> = modes.try_iter().collect();
+    assert_eq!(modes, [Preference::Fixed(Mode::Dark), Preference::Auto]);
+}
+
+#[test]
+fn the_end_of_the_program_waits_for_the_color_scheme() {
+    let (dir, _) = folder(&[]);
+    let (release, held) = channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let store = Store::in_dir_with_color_scheme(dir.path(), move |_| {
+        let _ = held.lock().unwrap().recv();
+    });
+    let mut page = Page::open(store.selection());
+    // The answer of the save does not wait for the color scheme.
+    save_choice(&mut page, |choice| {
+        choice.mode = Preference::Fixed(Mode::Dark)
+    });
+    assert!(!store.finish(Duration::from_millis(20)));
+    drop(release);
+    assert!(store.finish(LIMIT));
+}
+
+fn ids(themes: &[Installed]) -> Vec<&str> {
+    themes.iter().map(|theme| theme.id.as_str()).collect()
+}
+
+const MINE: &str = "schema = 2\nid = \"mine\"\nextends = \"index\"\nname = \"My theme\"\n";
+
+#[test]
+fn the_installed_themes_are_listed_with_their_looks_or_reasons() {
+    let (dir, _) = folder(&[]);
+    fs::create_dir_all(dir.path().join("themes")).unwrap();
+    fs::write(dir.path().join("themes/mine.toml"), MINE).unwrap();
+    fs::write(dir.path().join("themes/broken.toml"), "schema = [\n").unwrap();
+    let page = Page::open(Store::in_dir(dir.path()).themes());
+    let themes = page.followed.value().unwrap();
+    assert_eq!(ids(themes), ["broken", "classic", "index", "mine"]);
+    let reason = themes[0].looks.as_ref().unwrap_err();
+    assert!(reason.contains("line 1"), "{reason}");
+    assert_eq!(reason.lines().count(), 1, "{reason}");
+    let mine = themes[3].looks.as_ref().unwrap();
+    assert_eq!(mine.in_mode(Mode::Light).name, "My theme");
+    assert_eq!(mine.in_mode(Mode::Light).mode, Mode::Light);
+    assert_eq!(mine.in_mode(Mode::Dark).mode, Mode::Dark);
+}
+
+#[test]
+fn a_theme_that_is_added_changed_or_removed_reaches_the_page() {
+    let (dir, store) = folder(&[]);
+    let mut page = Page::open(store.themes());
+    assert_eq!(ids(page.followed.value().unwrap()), ["classic", "index"]);
+
+    let file = dir.path().join("themes/mine.toml");
+    fs::create_dir_all(dir.path().join("themes")).unwrap();
+    fs::write(&file, MINE).unwrap();
+    page.until(|page| page.value().unwrap().len() == 3);
+
+    fs::write(&file, "schema = [\n").unwrap();
+    page.until(|page| page.value().unwrap()[2].looks.is_err());
+
+    fs::remove_file(&file).unwrap();
+    page.until(|page| page.value().unwrap().len() == 2);
+}
+
 #[test]
 fn an_outside_change_to_a_table_reaches_the_page() {
     let (dir, store) = folder(&[("config.toml", PANEL)]);

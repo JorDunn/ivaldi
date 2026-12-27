@@ -50,6 +50,7 @@ cargo test --workspace
 | Label        | Meaning                                   |
 | ------------ | ----------------------------------------- |
 | `lock:cargo` | Changes `Cargo.toml` or `Cargo.lock`.     |
+| `lock:pages` | Changes the page registry, `src/pages.rs`. |
 
 ## Needs human
 

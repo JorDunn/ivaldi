@@ -9,9 +9,17 @@ changing how the whole desktop looks and behaves.
 
 ## Status
 
-The settings window opens with one page so far, About, which shows the version, the current
-theme, and the choice of mode and reduced motion. It follows changes to them, also edits of
-`theme.toml` in a text editor, while it is open.
+The settings window has two pages so far:
+
+- **About**, the page that it opens with, shows the version, the current theme, and the
+  choice of mode and reduced motion.
+- **Appearance** chooses the look of the whole desktop: one of the installed themes, your
+  own included, light, dark or automatic mode, and reduced motion. Each theme has a small
+  preview in its own colors. A theme that does not load is listed with the reason.
+
+A choice is saved at once to `theme.toml`, and every Midgard app follows it. Light or dark
+is also set for GTK and Qt apps. Both pages follow changes that you make outside the app,
+also edits of `theme.toml` and new theme files.
 
 A search field above the page list finds pages by title and by keyword. Everything works
 from the keyboard:
@@ -21,6 +29,7 @@ from the keyboard:
 | Tab, Shift+Tab | Go to the next or previous control |
 | Up, Down, Home, End | Move in the page list |
 | Enter, Space | Open the page, or press the button, that has the focus |
+| Left, Right | Change the mode or reduced motion, on the Appearance page |
 | Ctrl+F | Go to the search field and select its text |
 
 To add a page, see the top of [`src/pages.rs`](src/pages.rs). A page loads, saves and
@@ -41,7 +50,7 @@ display and reads and writes no settings. See
 
 Planned: pages for the settings of every part of the desktop, such as:
 
-- appearance: theme, light or dark mode
+- appearance: a theme editor
 - wallpaper: desktop, lock screen and greeter
 - panel
 - lock screen
