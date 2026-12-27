@@ -3,12 +3,10 @@
 
 mod editor;
 
-use iced::advanced::widget::operation::Focusable;
-use iced::advanced::widget::{Id, Operation, operate};
 use iced::keyboard::key::Named;
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, column, container, row};
-use iced::{Center, Element, Fill, Rectangle, Subscription, Task};
+use iced::{Center, Element, Fill, Subscription, Task};
 use ivaldi::store::{Choice, Event, Followed, Installed, Store, Themes};
 use midgard::convert::ColorExt;
 use midgard::style::container::{DashState, Indicator};
@@ -18,7 +16,7 @@ use midgard::{Chrome, Icon, Theme, style};
 
 use self::editor::Editor;
 use super::Page;
-use crate::focus::focusable;
+use crate::focus::{focus_in, focusable};
 use crate::notice;
 
 const CHROME: Chrome = Chrome::Window;
@@ -132,7 +130,7 @@ impl Page for Appearance {
                 }
                 // The message is gone with the button that had the focus.
                 if self.selection.error().or(self.themes.error()).is_none() {
-                    return operate(FocusFirst::new(LOOK)).discard();
+                    return focus_in(LOOK);
                 }
                 return Task::none();
             }
@@ -198,48 +196,6 @@ impl Appearance {
             list = list.push(unusable(theme, chosen, reason, true));
         }
         list.into()
-    }
-}
-
-/// Gives the focus to the first control in the container with the id `target`.
-struct FocusFirst {
-    target: Id,
-    /// The container that was just met is the target, so its content comes next.
-    entering: bool,
-    inside: bool,
-    given: bool,
-}
-
-impl FocusFirst {
-    fn new(target: &'static str) -> Self {
-        Self {
-            target: target.into(),
-            entering: false,
-            inside: false,
-            given: false,
-        }
-    }
-}
-
-impl Operation for FocusFirst {
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-        let outer = self.inside;
-        self.inside |= std::mem::take(&mut self.entering);
-        operate(self);
-        self.inside = outer;
-    }
-
-    fn container(&mut self, id: Option<&Id>, _bounds: Rectangle) {
-        self.entering = id == Some(&self.target);
-    }
-
-    fn focusable(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Focusable) {
-        if self.inside && !self.given {
-            self.given = true;
-            state.focus();
-        } else {
-            state.unfocus();
-        }
     }
 }
 

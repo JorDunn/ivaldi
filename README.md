@@ -9,7 +9,7 @@ changing how the whole desktop looks and behaves.
 
 ## Status
 
-The settings window has two pages so far:
+The settings window has two pages of its own so far:
 
 - **About**, the page that it opens with, shows the version, the current theme, and the
   choice of mode and reduced motion.
@@ -20,6 +20,14 @@ The settings window has two pages so far:
 A choice is saved at once to `theme.toml`, and every Midgard app follows it. Light or dark
 is also set for GTK and Qt apps. Both pages follow changes that you make outside the app,
 also edits of `theme.toml` and new theme files.
+
+After them comes a page for each **page file** that an app installs, such as
+`/usr/share/midgard/pages/panel.toml`. The page shows that app's settings from the shared
+`config.toml`, or their defaults, and follows changes from outside. A change is saved at
+once, and only that key changes in the file. An empty field, "Default" in a menu, or
+**Reset** removes the key again. If a page file does not load, a page **Page files** at the
+end of the list says why. **Browse** opens the desktop's own file picker, so it needs
+xdg-desktop-portal with a backend that has one. Without it, type the path.
 
 Under **Your theme**, the Appearance page keeps your own version of the chosen theme. For a
 built-in or installed theme, **Make my copy** writes a theme file under the name that you
@@ -41,6 +49,8 @@ from the keyboard:
 | Enter, Space | Open the page, or press the button, that has the focus |
 | Enter | In the name of a theme: save it |
 | Left, Right | Change the mode or reduced motion, on the Appearance page |
+| Up, Down | Choose another value in the menu that has the focus |
+| Enter, or leaving the field | Save the text in a field |
 | Ctrl+F | Go to the search field and select its text |
 
 To add a page, see the top of [`src/pages.rs`](src/pages.rs). A page loads, saves and
@@ -48,7 +58,9 @@ follows the user's settings through [`src/store.rs`](src/store.rs), which keeps 
 work off the UI thread and the comments in the files.
 
 An app describes its settings in a page file, whose format is in
-[docs/PAGE-FORMAT.md](docs/PAGE-FORMAT.md). The app's repo can test that file:
+[docs/PAGE-FORMAT.md](docs/PAGE-FORMAT.md), with
+[the folders](docs/PAGE-FORMAT.md#where-page-files-are-found) that it can be in. The app's
+repo can test that file:
 
 ```bash
 ivaldi check-page panel.toml
@@ -59,7 +71,8 @@ problem, and 2 if the file cannot be read or the arguments are wrong. The comman
 display and reads and writes no settings. See
 [Checking a file](docs/PAGE-FORMAT.md#checking-a-file).
 
-Planned: pages for the settings of every part of the desktop, such as:
+Planned: page files in the repos of the apps, and more pages here, for the settings of every
+part of the desktop, such as:
 
 - appearance: editors for a theme's colors, type, shapes and motion
 - wallpaper: desktop, lock screen and greeter

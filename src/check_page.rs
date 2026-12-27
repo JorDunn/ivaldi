@@ -77,7 +77,7 @@ fn read(file: &Path) -> io::Result<Vec<u8>> {
 
 /// The name of `file` as it was given, but with its line breaks and other control
 /// characters escaped, so that a message stays on one line.
-fn one_line(file: &Path) -> String {
+pub fn one_line(file: &Path) -> String {
     let mut name = String::new();
     for c in file.to_string_lossy().chars() {
         if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {

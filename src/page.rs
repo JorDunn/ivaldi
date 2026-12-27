@@ -7,9 +7,16 @@ mod control;
 mod file;
 mod table;
 mod text;
+mod value;
+
+pub use value::{Reading, set, shown};
 
 /// The newest version of the page format that this program reads.
 pub const SCHEMA: i64 = 1;
+
+/// The largest page file, in bytes. It keeps a file from freezing the window that draws it,
+/// and is far above what a page with a hundred settings needs.
+pub const MAX_SIZE: usize = 128 * 1024;
 
 /// One reason why a page file is invalid.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,7 +110,14 @@ pub struct Choice {
 /// # Errors
 ///
 /// Returns every problem in the file, in the order of their lines. A file that is not
-/// UTF-8 or not TOML, or that has a newer `schema`, gives a single problem.
+/// UTF-8 or not TOML, that has a newer `schema` or that is larger than [`MAX_SIZE`], gives a
+/// single problem.
 pub fn parse(source: &[u8]) -> Result<Page, Vec<Problem>> {
+    if source.len() > MAX_SIZE {
+        return Err(vec![Problem {
+            line: None,
+            message: format!("the file is larger than {} KiB", MAX_SIZE / 1024),
+        }]);
+    }
     file::read(source)
 }

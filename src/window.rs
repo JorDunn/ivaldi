@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::widget::scrollable::{Direction, Scrollbar};
+use iced::widget::text::Wrapping;
 use iced::widget::{
     Space, column, container, keyed_column, mouse_area, operation, row, scrollable,
 };
@@ -24,17 +25,16 @@ use midgard::theme::{SIZES, TypeRole};
 use midgard::widget::{self, SidebarEntry, text};
 use midgard::{Chrome, ColorExt, Icon, Theme, convert, style};
 
-use crate::focus::{focusable, scroll_into_view};
-use crate::pages::{self, Entry, PageMessage};
+use crate::focus::{PAGE, focusable, scroll_into_view};
+use crate::pages::{self, Entry, Late, PageMessage};
 
 const APP_ID: &str = "io.nodetwo.Midgard.Settings";
 const TITLE: &str = "Settings";
 const CHROME: Chrome = Chrome::Window;
 
-/// The widget ids of the search field, the page list and the scrolling part of the page.
+/// The widget ids of the search field and the page list.
 const SEARCH: &str = "search";
 const PAGE_LIST: &str = "pages";
-const PAGE: &str = "page";
 
 /// Opens the window and returns when the user closes it.
 pub fn run() -> iced::Result {
@@ -43,10 +43,7 @@ pub fn run() -> iced::Result {
     let store = Store::new();
     let settings = store.clone();
     let closed = iced::application(
-        move || {
-            let pages = pages::registry(&settings);
-            App::new(theme.clone(), pages, Arc::new(end_program))
-        },
+        move || App::start(theme.clone(), &settings, Arc::new(end_program)),
         App::update,
         App::view,
     )
@@ -117,6 +114,8 @@ enum Message {
     FocusPrevious,
     /// Open the page with this index in `App::pages`.
     Open(usize),
+    /// More pages, for the end of the list.
+    Late(Late),
     /// A message of the page with this index.
     Page(usize, PageMessage),
     Move,
@@ -131,6 +130,13 @@ enum Message {
 }
 
 impl App {
+    /// The window with the built-in pages. The task adds those of the page files.
+    fn start(theme: Arc<Theme>, settings: &Store, end: End) -> (Self, Task<Message>) {
+        let (app, opened) = Self::new(theme, pages::registry(settings), end);
+        let late = pages::from_files(settings).map(Message::Late);
+        (app, Task::batch([opened, late]))
+    }
+
     fn new(theme: Arc<Theme>, pages: Vec<Entry>, end: End) -> (Self, Task<Message>) {
         let mut app = Self {
             theme,
@@ -171,6 +177,8 @@ impl App {
                 let left = self.leave();
                 return Task::batch([left, self.open(index)]);
             }
+            // After the others, so that every index in use keeps its page.
+            Message::Late(late) => self.pages.extend(late.entries()),
             Message::Page(index, message) => {
                 return self.pages[index]
                     .update(message)
@@ -351,7 +359,9 @@ impl App {
             TypeRole::Heading,
             text::TextTier::Primary,
             page.title(),
-        );
+        )
+        .width(Fill)
+        .wrapping(Wrapping::WordOrGlyph);
         // A closing window has left the page, so a change made now would be neither
         // undone nor waited for.
         let closing = self.closing;
