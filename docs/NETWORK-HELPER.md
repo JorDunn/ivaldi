@@ -90,7 +90,7 @@ error text names the argument that is wrong. It never repeats a value.
 | `EditedByHand` | a Midgard file was changed after the helper wrote it | all but `List` |
 | `AlreadyExists`, `NotFound` | the VPN or its interface exists already; there is nothing to remove | `AddWireGuard`; `Remove…` and `SetHotspot("")` |
 | `Conflict` | a second VPN that takes all traffic | `AddWireGuard` |
-| `Busy` | too many calls are waiting | all |
+| `Busy` | too many calls are waiting, or the helper is stopping | all |
 | `NetworkdUnavailable` | systemd-networkd is not running; nothing was written | all but `List` |
 | `WriteFailed` | the file could not be written; nothing changed | all but `List` |
 | `ApplyFailed` | networkd did not take the change; it was undone | all but `List` and `RemoveWireGuard` |
@@ -307,8 +307,9 @@ accepts the call from root without polkit (source; tried). A reload reads all
 files again, and reconfigures only interfaces whose file changed.
 
 While a reload runs, networkd refuses another one with `AlreadyReloading`. The
-helper then tries again every 100 milliseconds, within the 10 seconds that the
-change has. An undo has 10 seconds of its own.
+helper then tries again every 100 milliseconds, within the time that the step has.
+There is no one limit for a whole change; see
+[How long a change can take](#how-long-a-change-can-take).
 
 **A good reply from `Reload` proves little.** networkd replies with success for a
 broken file and for a file it cannot read (tried). So the helper looks at the
@@ -355,7 +356,34 @@ clear the work:
     removes the `incomplete` entry first.
 -   A crash during an undo leaves one of the states above.
 -   When systemd stops the service, a change that runs is finished or undone first
-    (tried). Calls that wait for the lock get `Busy`.
+    (tried), and its caller gets the answer. A call that waits for a password gets
+    `Busy` at once, and a call that waits for the lock gets it when that change
+    ends. A password prompt can stay on the screen until then; a password typed
+    into it changes nothing, although polkit may keep the authorization. Then the helper waits at most 5 seconds for the answers
+    to go out, and exits. The longest change and this wait fit in the 90 seconds
+    that systemd gives a service to stop by default, which the unit does not change.
+-   The same happens when the request to stop comes after the helper gave up its
+    name because it was idle, which is when systemd usually sends it.
+
+### How long a change can take
+
+Each step that waits for networkd has a limit of its own: 10 seconds, and 5 for
+the kernel to delete an interface. An undo is never cut short to meet a limit for
+the whole change. So the longest time is the sum of the steps, when each step ends
+just inside its limit:
+
+| Method | Longest time | Made of |
+|---|---|---|
+| `SetWired`, `SetHotspot(interface)` | 30 s | find the interface, change, undo |
+| `RemoveWired`, `SetHotspot("")` | 20 s | change, undo |
+| `AddWireGuard` | 65 s | look for the interface, change, undo with the 45 s of `RemoveWireGuard` |
+| `RemoveWireGuard` | 45 s | reload, find the interface, delete it, wait until it is gone, reload |
+
+The times start when the helper starts on the change. Before that, a call can
+wait for the password prompt, which has no limit, and for the changes of the
+calls before it. A page chooses its own limit from these numbers. When that limit
+passes, the page does not know the result: the helper goes on, so the page reads
+the real state again.
 
 **The helper cannot know that a valid setting is a wrong one**, such as a gateway
 that does not answer. The page shows the real state, and the user changes it or
