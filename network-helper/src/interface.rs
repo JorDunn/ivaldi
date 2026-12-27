@@ -392,7 +392,130 @@ impl From<ShownPeer> for PeerOut {
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Waker};
+
+    use zbus::names::UniqueName;
+
     use super::*;
+    use crate::changes::tests::{Fake, setup};
+    use crate::settings::tests::{KEY, PEER_KEY, PSK};
+
+    /// A polkit that says yes at once, so that a call gets to the lock without a wait.
+    struct Allow;
+
+    impl Authority for Allow {
+        async fn user(&self, _caller: &UniqueName<'_>) -> Option<u32> {
+            Some(1000)
+        }
+
+        async fn ask(&self, _question: Question<'_>) -> Answer {
+            Answer::Yes
+        }
+    }
+
+    /// The interface over a scratch folder, which lasts as long as the second value.
+    fn interface() -> (Interface<Fake, Fake, Allow>, tempfile::TempDir) {
+        let setup = setup();
+        let interface = Interface {
+            changes: Arc::new(Mutex::new(setup.changes)),
+            authority: Allow,
+            waiting: Waiting::default(),
+            activity: Activity::default(),
+            stopping: watch::Sender::new(false),
+        };
+        (interface, setup.temp)
+    }
+
+    fn message() -> Message {
+        Message::method_call(OBJECT_PATH, "Method")
+            .unwrap()
+            .sender(":1.7")
+            .unwrap()
+            .build(&())
+            .unwrap()
+    }
+
+    /// Whether the helper counts no open call, and so may exit.
+    fn no_open_call(activity: &Activity) -> bool {
+        pin!(activity.quiet())
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_ready()
+    }
+
+    /// zbus keeps what a method returns until it has sent it. So a call that stays open as
+    /// long as that value lives stays open until the answer is out.
+    #[track_caller]
+    fn holds_the_helper<T>(activity: &Activity, answer: Result<T, Refused>) {
+        assert!(answer.is_ok(), "the call failed");
+        assert!(
+            !no_open_call(activity),
+            "the answer does not hold the helper"
+        );
+        drop(answer);
+        assert!(no_open_call(activity));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_answer_holds_the_helper_until_it_is_sent() {
+        let (interface, _folder) = interface();
+        let activity = &interface.activity;
+        let message = message();
+        let header = || message.header();
+        let text = |text: &str| text.to_owned();
+        let auto = || (text("auto"), Vec::new(), String::new());
+
+        let answer = interface.list(header()).await;
+        holds_the_helper(activity, answer);
+        let answer = interface
+            .set_wired(header(), text("eth0"), auto(), auto(), Vec::new())
+            .await;
+        holds_the_helper(activity, answer);
+        let answer = interface.remove_wired(header(), text("eth0")).await;
+        holds_the_helper(activity, answer);
+        let answer = interface.set_hotspot(header(), text("wlan0")).await;
+        holds_the_helper(activity, answer);
+        let answer = interface.set_hotspot(header(), String::new()).await;
+        holds_the_helper(activity, answer);
+        let peer = PeerText {
+            public_key: text(PEER_KEY),
+            preshared_key: text(PSK).into(),
+            endpoint: text("vpn.example.org:51820"),
+            allowed_ips: vec![text("10.9.0.0/24")],
+            keepalive: 25,
+        };
+        let answer = interface
+            .add_wireguard(
+                header(),
+                text("home"),
+                text(KEY).into(),
+                0,
+                vec![text("10.9.0.2/32")],
+                Vec::new(),
+                vec![peer],
+            )
+            .await;
+        holds_the_helper(activity, answer);
+        let answer = interface.remove_wireguard(header(), text("home")).await;
+        holds_the_helper(activity, answer);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_that_waits_for_its_turn_makes_no_change_after_a_stop() {
+        let (interface, _folder) = interface();
+        let message = message();
+        let header = message.header();
+        let running = interface.changes.lock().await;
+        let mut waiting = pin!(interface.turn(&header, Action::SetWired, None));
+        // Everything before the lock answers at once, so this stops at the lock.
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(waiting.as_mut().poll(&mut context).is_pending());
+
+        interface.stopping.send_replace(true);
+        drop(running);
+        assert!(matches!(waiting.await, Err(Error::Busy)));
+    }
 
     #[test]
     fn the_signatures_are_those_of_the_design() {

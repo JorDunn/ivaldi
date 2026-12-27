@@ -615,4 +615,4 @@ fn read_vpn(netdev: &str, network: &str) -> Option<ShownVpn> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

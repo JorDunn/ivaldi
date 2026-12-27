@@ -851,6 +851,7 @@ async fn an_open_prompt_is_answered_when_the_helper_is_told_to_stop() {
     assert!(trial.names().is_empty());
 }
 
+/// The change is not cut short by the stop, and a call at a prompt does not wait for it.
 #[tokio::test]
 async fn a_change_that_runs_is_finished_and_answered_when_the_helper_is_told_to_stop() {
     let (mut trial, stop) = Trial::start_stoppable(LONG, LAST_CALLS).await;
@@ -866,20 +867,16 @@ async fn a_change_that_runs_is_finished_and_answered_when_the_helper_is_told_to_
     })
     .await
     .expect("the change did not start");
-    // A second call waits for the lock.
+    // A second call is at its password prompt, which stays open.
+    trial.world.lock().rule = Rule::Wait(Arc::new(Notify::new()));
     let other = connect(&trial.bus).await;
-    let waiting =
-        tokio::spawn(async move { call::<_, ()>(&other, "SetHotspot", &("wlan0",), false).await });
+    let prompted =
+        tokio::spawn(async move { call::<_, ()>(&other, "SetHotspot", &("wlan0",), true).await });
     trial.wait_for_questions(2).await;
     stop.send(()).unwrap();
-    // The name goes once the helper has taken note, and only then may the change end.
-    timeout(Duration::from_secs(5), async {
-        while trial.is_on_the_bus().await {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the helper kept its name");
+    // It is refused while the first change still runs, which only the next lines end.
+    assert!(prompted.await.unwrap().unwrap_err().is("Busy"));
+    assert!(!running.is_finished());
     trial
         .world
         .lock()
@@ -888,7 +885,6 @@ async fn a_change_that_runs_is_finished_and_answered_when_the_helper_is_told_to_
         .get_mut("eth0")
         .unwrap()
         .state = "configured".into();
-    assert!(waiting.await.unwrap().unwrap_err().is("Busy"));
 
     running.await.unwrap().unwrap();
     assert!(trial.exits().await);

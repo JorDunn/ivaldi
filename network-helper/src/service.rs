@@ -171,7 +171,11 @@ mod tests {
     /// How long [`leave_when_told`] takes with these two.
     async fn waited(changes: &Arc<Mutex<()>>, leave: impl Future<Output = ()>) -> Duration {
         let start = tokio::time::Instant::now();
-        leave_when_told(changes, leave).await;
+        // The clock is paused, so this is no real wait. Without a limit of its own,
+        // `leave_when_told` would hang the test.
+        tokio::time::timeout(Duration::from_secs(600), leave_when_told(changes, leave))
+            .await
+            .expect("the helper would never stop");
         start.elapsed()
     }
 

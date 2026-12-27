@@ -356,8 +356,10 @@ clear the work:
     removes the `incomplete` entry first.
 -   A crash during an undo leaves one of the states above.
 -   When systemd stops the service, a change that runs is finished or undone first
-    (tried), and its caller gets the answer. Calls that wait for a password or for
-    the lock get `Busy`. Then the helper waits at most 5 seconds for the answers
+    (tried), and its caller gets the answer. A call that waits for a password gets
+    `Busy` at once, and a call that waits for the lock gets it when that change
+    ends. A password prompt can stay on the screen until then; a password typed
+    into it changes nothing, although polkit may keep the authorization. Then the helper waits at most 5 seconds for the answers
     to go out, and exits. The longest change and this wait fit in the 90 seconds
     that systemd gives a service to stop by default, which the unit does not change.
 -   The same happens when the request to stop comes after the helper gave up its
