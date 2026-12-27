@@ -5,6 +5,9 @@
 //! 1. Write the page in a module of its own under `src/pages/` and implement [`Page`].
 //! 2. Declare the module here and add one [`entry`] to [`registry`].
 //!
+//! An app that ships a page file needs no code here: [`from_files`] finds the file, and
+//! [`form`] draws it.
+//!
 //! A page loads, saves and follows settings through the [`store`](ivaldi::store), whose
 //! documentation has an example, and shows what failed with
 //! [`notice::failure`](crate::notice::failure).
@@ -14,12 +17,18 @@
 
 mod about;
 mod appearance;
+mod broken;
+mod form;
 
 use std::any::Any;
+use std::io::{self, Write};
 use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
+use iced::futures::channel::oneshot;
 use iced::{Element, Subscription, Task};
+use ivaldi::page_files::{self, Found};
 use ivaldi::store::Store;
 use midgard::{Icon, Theme};
 
@@ -29,6 +38,64 @@ pub fn registry(store: &Store) -> Vec<Entry> {
         entry(about::About::new(store)),
         entry(appearance::Appearance::new(store)),
     ]
+}
+
+/// Pages for the end of the list, which were not known when the window opened.
+#[derive(Clone)]
+pub struct Late(Arc<dyn Fn() -> Vec<Entry> + Send + Sync>);
+
+impl Late {
+    /// `make` runs on the UI thread, because a page cannot go from one thread to another.
+    pub fn new(make: impl Fn() -> Vec<Entry> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(make))
+    }
+
+    pub fn entries(&self) -> Vec<Entry> {
+        (self.0)()
+    }
+}
+
+/// Finds the page files that apps install, and makes a page of each one. When some do not
+/// load, one more page has the reasons, which also go to stderr.
+pub fn from_files(store: &Store) -> Task<Late> {
+    let (answer, wait) = oneshot::channel();
+    let dirs = store.page_dirs().to_vec();
+    // A thread of its own, so that a slow disk holds up neither the window nor a save.
+    let started = thread::Builder::new()
+        .name("page-files".to_owned())
+        .spawn(move || {
+            let found = page_files::find(&dirs);
+            broken::report(&found.broken, io::stderr().lock());
+            let _ = answer.send(found);
+        });
+    if let Err(error) = started {
+        let _ = writeln!(io::stderr(), "ivaldi: no page files are read: {error}");
+    }
+    let store = store.clone();
+    // Without an answer the thread is gone, and there are no pages.
+    Task::future(async { Arc::new(wait.await.unwrap_or_default()) }).map(move |found| {
+        let store = store.clone();
+        Late::new(move || file_pages(&store, &found))
+    })
+}
+
+fn file_pages(store: &Store, found: &Found) -> Vec<Entry> {
+    let pages = found.pages.iter();
+    let mut entries: Vec<_> = pages
+        .map(|page| entry(form::Form::new(store, page.clone())))
+        .collect();
+    if !found.broken.is_empty() {
+        entries.push(entry(broken::BrokenFiles::new(&found.broken)));
+    }
+    entries
+}
+
+/// `text`, cut after `letters`. For text of others that is drawn or measured often.
+fn clip(text: &str, letters: usize) -> String {
+    match text.char_indices().nth(letters) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
 }
 
 /// How long a closing window waits for the tasks of [`Page::left`].

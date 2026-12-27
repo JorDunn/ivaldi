@@ -58,8 +58,8 @@ app.
 
 ## The page
 
-A page file is a TOML file in UTF-8. These keys are at the top, before the first
-`[[section]]`:
+A page file is a TOML file in UTF-8, of 128 KiB or less. These keys are at the top, before
+the first `[[section]]`:
 
 | Key | Type | Required | Meaning |
 |---|---|---|---|
@@ -269,8 +269,10 @@ list is saved as `[]`, which is not the same as unset.
   key. `ivaldi` never saves an empty string.
 - **A value that does not fit is not repaired.** It may have the wrong type, be out of
   range, or not be in `choices`. `ivaldi` shows that it does not fit, and leaves it in the
-  file until the user changes that control. In a `list`, entries that are not in `choices`
-  are shown and kept until the user removes them. An integer fits a `decimal`.
+  file until the user changes that control. Typed text that does not fit is not saved: it
+  stays in the field with the reason, until the user corrects it or opens another page. In
+  a `list`, entries that are not in `choices` are shown and kept until the user removes
+  them. An integer fits a `decimal`.
 - **A failed save shows a message**, and the control returns to the value in the file.
 
 ## Where page files are found
@@ -295,10 +297,18 @@ digits and `-` before `.toml`. Files with other names and files in subfolders ar
 
 **When two folders have a file with the same name, the first one wins.** The files are not
 merged. If the first one is invalid or has a newer `schema`, the later one is not used in
-its place. To try a
-changed page, put a copy in the user folder.
+its place.
 
-A page file never replaces a page that is built into `ivaldi`, whatever its name is.
+**An entry that has the name of a page file and is no file counts as an invalid one**, such
+as a folder, a device, a named pipe or a link to nothing. `ivaldi` reports it, and it also
+hides a later file with its name. A link to a file is read as that file.
+
+`ivaldi` looks for page files once, at start. To try a changed page, put a copy in the user
+folder and start `ivaldi` again.
+
+A page file never replaces a page that is built into `ivaldi`, whatever its name is. In the
+page list, the pages of page files come after the built-in ones, in the order of their
+titles.
 
 ## Versions and unknown keys
 
@@ -312,8 +322,8 @@ A page file never replaces a page that is built into `ivaldi`, whatever its name
 | No `schema`, or one that is not an integer of 1 or more | The file is invalid |
 | An unknown key, in any table | The file is invalid. The known schemas have no such key, so it is a mistake |
 
-An invalid file is not loaded, not even in part. `ivaldi` reports the reason, and the other
-pages still work.
+An invalid file is not loaded, not even in part, and the other pages still work. `ivaldi`
+reports the reason on stderr, and on a page **Page files** at the end of the page list.
 
 An app should use the lowest `schema` that has what its page needs.
 
