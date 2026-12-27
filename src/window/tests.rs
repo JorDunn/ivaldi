@@ -1,15 +1,22 @@
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Barrier, Mutex, mpsc};
+use std::task::{Context, Poll, Waker};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use iced::advanced::clipboard;
-use iced::futures::StreamExt;
+use iced::advanced::{clipboard, subscription};
+use iced::futures::channel::{mpsc as async_mpsc, oneshot};
 use iced::futures::executor::block_on;
+use iced::futures::future::{Either, select};
+use iced::futures::{StreamExt, stream};
 use iced::widget::button;
 use iced::{Event, Font, Pixels, mouse};
 use iced_test::core::renderer::{Headless, Style};
+use iced_test::runtime::futures::Runtime;
 use iced_test::runtime::user_interface::{Cache, UserInterface};
-use iced_test::runtime::{Action, task};
+use iced_test::runtime::{Action, task, window as window_task};
 use iced_test::simulator;
 use midgard::theme::Mode;
 
@@ -58,6 +65,176 @@ impl Page for TestPage {
     }
 }
 
+/// Makes the task that a [`LeavingPage`] returns when it is left.
+type Last = fn() -> Task<&'static str>;
+
+/// A page that has work to finish when it is left.
+struct LeavingPage {
+    title: &'static str,
+    log: Log,
+    last: Last,
+}
+
+impl Page for LeavingPage {
+    type Message = &'static str;
+
+    fn title(&self) -> &str {
+        self.title
+    }
+
+    fn left(&mut self) -> Task<Self::Message> {
+        self.log.borrow_mut().push(format!("{} left", self.title));
+        (self.last)()
+    }
+
+    fn update(&mut self, message: Self::Message) -> Task<Self::Message> {
+        self.log
+            .borrow_mut()
+            .push(format!("{} got {message}", self.title));
+        Task::none()
+    }
+
+    fn view<'a>(&'a self, theme: &'a Theme) -> Element<'a, Self::Message> {
+        let press = button("Press").on_press("press");
+        focusable(theme, CHROME, "press", press)
+    }
+}
+
+/// A save that takes a moment, so that a window that does not wait for it closes first.
+fn slow_save() -> Task<&'static str> {
+    Task::future(async {
+        let (done, wait) = oneshot::channel();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            let _ = done.send(());
+        });
+        let _ = wait.await;
+        "saved"
+    })
+}
+
+fn quick_save() -> Task<&'static str> {
+    Task::done("saved")
+}
+
+fn hanging_save() -> Task<&'static str> {
+    Task::future(std::future::pending())
+}
+
+fn panicking_save() -> Task<&'static str> {
+    Task::future(async { panic!("a test page's save fails") })
+}
+
+/// What iced sends to the UI thread.
+type Sent = Action<Message>;
+
+/// The window's messages and tasks on iced's own runtime, with its worker threads, where
+/// [`Harness`] runs everything on the test's thread. It has no widgets.
+struct Live {
+    app: App,
+    log: Log,
+    runtime: Runtime<iced::executor::Default, async_mpsc::Sender<Sent>, Sent>,
+    /// `None` when the time limit would end the program.
+    sent: mpsc::Receiver<Option<Sent>>,
+    window: window::Id,
+    closed: bool,
+}
+
+impl Live {
+    /// Two pages, the first one open.
+    fn leaving_each(first: Last, second: Last, close_limit: Duration) -> Self {
+        let log = Log::default();
+        let page = |title, last| {
+            entry(LeavingPage {
+                title,
+                log: log.clone(),
+                last,
+            })
+        };
+        let pages = vec![page("Displays", first), page("Sound", second)];
+        let (to_ui, sent) = mpsc::channel();
+        let end = to_ui.clone();
+        let end = Arc::new(move || drop(end.send(None)));
+        let (mut app, _) = App::new(Arc::new(Theme::default()), pages, end);
+        app.close_limit = close_limit;
+
+        // Like iced's `Proxy`, a task on the same runtime passes everything on.
+        let (sender, mut receiver) = async_mpsc::channel(100);
+        let executor = iced::executor::Default::new().expect("the runtime starts");
+        executor.spawn(async move {
+            while let Some(action) = receiver.next().await {
+                let _ = to_ui.send(Some(action));
+            }
+        });
+        Self {
+            app,
+            log,
+            runtime: Runtime::new(executor, sender),
+            sent,
+            window: window::Id::unique(),
+            closed: false,
+        }
+    }
+
+    /// What `update` in iced_winit does: each task is polled here until it has to wait,
+    /// and is then spawned. The subscriptions follow.
+    fn send(&mut self, message: Message) {
+        let task = self.runtime.enter(|| self.app.update(message));
+        let mut ready = Vec::new();
+        if let Some(mut actions) = task::into_stream(task) {
+            let mut context = Context::from_waker(Waker::noop());
+            loop {
+                match self.runtime.enter(|| actions.poll_next_unpin(&mut context)) {
+                    Poll::Ready(Some(action)) => ready.push(action),
+                    Poll::Ready(None) => break,
+                    Poll::Pending => {
+                        self.runtime.run(actions);
+                        break;
+                    }
+                }
+            }
+        }
+        let events = self.app.events().map(Action::Output);
+        self.runtime.track(subscription::into_recipes(events));
+        for action in ready {
+            self.act(action);
+        }
+    }
+
+    fn act(&mut self, action: Sent) {
+        match action {
+            Action::Output(message) => self.send(message),
+            Action::Window(window_task::Action::GetLatest(reply)) => {
+                let _ = reply.send(Some(self.window));
+            }
+            Action::Window(window_task::Action::Close(id)) => {
+                assert_eq!(id, self.window);
+                self.log.borrow_mut().push("closed".to_owned());
+                self.closed = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs until the window is closed. The wait is far longer than any limit in the
+    /// tests, so that only a window that stays open reaches it.
+    fn run_until_closed(&mut self) {
+        while !self.closed {
+            let action = self
+                .sent
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the window stays open");
+            match action {
+                Some(action) => self.act(action),
+                None => {
+                    self.log.borrow_mut().push("closed".to_owned());
+                    self.closed = true;
+                }
+            }
+        }
+    }
+}
+
 /// The window without a display. It runs widget operations and messages, and keeps the
 /// window actions in `window_actions`.
 struct Harness {
@@ -66,6 +243,10 @@ struct Harness {
     cache: Cache,
     renderer: iced::Renderer,
     window_actions: usize,
+    window: window::Id,
+    /// Gets a value when the time limit would end the program.
+    ended: async_mpsc::UnboundedReceiver<()>,
+    closed: bool,
 }
 
 impl Harness {
@@ -93,13 +274,18 @@ impl Harness {
             Some("tiny-skia"),
         ))
         .expect("the software renderer needs no display");
-        let (app, opened) = App::new(Arc::new(theme), pages);
+        let (end, ended) = async_mpsc::unbounded();
+        let end = Arc::new(move || drop(end.unbounded_send(())));
+        let (app, opened) = App::new(Arc::new(theme), pages, end);
         let mut harness = Self {
             app,
             log,
             cache: Cache::default(),
             renderer,
             window_actions: 0,
+            window: window::Id::unique(),
+            ended,
+            closed: false,
         };
         harness.run(opened);
         harness
@@ -128,7 +314,24 @@ impl Harness {
         let Some(mut actions) = task::into_stream(task) else {
             return;
         };
-        while let Some(action) = block_on(actions.next()) {
+        // Nothing runs after the window is closed, as in the program.
+        while !self.closed {
+            let action = match block_on(select(actions.next(), self.ended.next())) {
+                Either::Left((Some(action), _)) => action,
+                // A closing window stays until its last task ends or the limit passes.
+                Either::Left((None, _)) if !self.app.closing => break,
+                Either::Left((None, ended)) => {
+                    block_on(ended);
+                    self.log.borrow_mut().push("closed".to_owned());
+                    self.closed = true;
+                    break;
+                }
+                Either::Right(_) => {
+                    self.log.borrow_mut().push("closed".to_owned());
+                    self.closed = true;
+                    break;
+                }
+            };
             match action {
                 Action::Output(message) => self.send(message),
                 Action::Widget(operation) => self.with_ui(|ui, renderer| {
@@ -142,6 +345,15 @@ impl Harness {
                         }
                     }
                 }),
+                Action::Window(window_task::Action::GetLatest(reply)) => {
+                    let _ = reply.send(Some(self.window));
+                }
+                Action::Window(window_task::Action::Close(id)) => {
+                    assert_eq!(id, self.window);
+                    self.window_actions += 1;
+                    self.log.borrow_mut().push("closed".to_owned());
+                    self.closed = true;
+                }
                 Action::Window(_) => self.window_actions += 1,
                 _ => {}
             }
@@ -214,6 +426,24 @@ impl Harness {
                 iced::Color::TRANSPARENT,
             )
         })
+    }
+
+    /// A window with two pages that have work to finish. The first one is open.
+    fn leaving(last: Last) -> Self {
+        Self::leaving_each(last, last)
+    }
+
+    fn leaving_each(first: Last, second: Last) -> Self {
+        let log = Log::default();
+        let page = |title, last| {
+            entry(LeavingPage {
+                title,
+                log: log.clone(),
+                last,
+            })
+        };
+        let pages = vec![page("Displays", first), page("Sound", second)];
+        Self::with_pages(Theme::default(), pages, log.clone())
     }
 
     fn listed(&self) -> Vec<&str> {
@@ -412,10 +642,255 @@ fn a_theme_change_restyles_the_open_window() {
 #[test]
 fn about_is_the_first_page_and_shows_the_version_and_the_theme() {
     let theme = Theme::classic(Mode::Dark);
-    let (app, _) = App::new(Arc::new(theme.clone()), pages::registry());
+    let (app, _) = App::new(Arc::new(theme.clone()), pages::registry(), Arc::new(|| {}));
     assert_eq!(app.pages[0].title(), "About");
     let mut ui = simulator::simulator(app.view());
     for shown in [env!("CARGO_PKG_VERSION"), theme.name.as_str(), "Dark"] {
         assert!(ui.find(shown).is_ok(), "{shown} is not on the page");
     }
+}
+
+#[test]
+fn leaving_a_page_tells_it_and_the_messages_of_its_task_still_reach_it() {
+    let mut harness = Harness::leaving(slow_save);
+    harness.send(Message::Open(1));
+    assert_eq!(harness.log(), ["Displays left", "Displays got saved"]);
+    harness.send(Message::Open(0));
+    assert_eq!(harness.log(), ["Sound left", "Sound got saved"]);
+}
+
+#[test]
+fn opening_the_open_page_does_not_leave_it() {
+    let mut harness = Harness::leaving(slow_save);
+    harness.send(Message::Open(0));
+    assert_eq!(harness.log(), [""; 0]);
+}
+
+#[test]
+fn closing_leaves_the_open_page_and_waits_for_its_task() {
+    let mut harness = Harness::leaving(slow_save);
+    harness.app.close_limit = Duration::from_secs(60);
+    harness.send(Message::Close);
+    assert_eq!(
+        harness.log(),
+        ["Displays left", "Displays got saved", "closed"]
+    );
+}
+
+#[test]
+fn a_task_that_hangs_cannot_keep_the_window_open() {
+    let mut harness = Harness::leaving(hanging_save);
+    harness.app.close_limit = Duration::from_millis(10);
+    harness.send(Message::Close);
+    assert_eq!(harness.log(), ["Displays left", "closed"]);
+}
+
+#[test]
+fn a_window_that_is_closing_does_not_leave_a_page_again() {
+    let mut harness = Harness::leaving(hanging_save);
+    // The first request, with its task still running.
+    let _waiting = harness.app.update(Message::Close);
+    assert_eq!(harness.log(), ["Displays left"]);
+    harness.send(Message::Close);
+    harness.send(Message::Open(1));
+    assert_eq!(harness.app.open, 0);
+    assert_eq!(harness.log(), [""; 0]);
+    assert!(!harness.closed);
+}
+
+#[test]
+fn the_compositors_close_request_is_left_to_the_app() {
+    assert!(!window_settings().exit_on_close_request);
+}
+
+#[test]
+fn closing_also_waits_for_the_task_of_a_page_left_before() {
+    let mut harness = Harness::leaving_each(slow_save, quick_save);
+    harness.app.close_limit = Duration::from_secs(60);
+    // The first page's task still runs when the window is asked to close.
+    let first = harness.app.update(Message::Open(1));
+    let close = harness.app.update(Message::Close);
+    harness.run(Task::batch([first, close]));
+    assert_eq!(
+        harness.log(),
+        [
+            "Displays left",
+            "Sound left",
+            "Sound got saved",
+            "Displays got saved",
+            "closed"
+        ]
+    );
+}
+
+#[test]
+fn a_task_of_a_page_left_before_that_hangs_cannot_keep_the_window_open() {
+    let mut harness = Harness::leaving_each(hanging_save, quick_save);
+    harness.app.close_limit = Duration::from_millis(10);
+    let _hanging = harness.app.update(Message::Open(1));
+    harness.send(Message::Close);
+    assert_eq!(
+        harness.log(),
+        ["Displays left", "Sound left", "Sound got saved", "closed"]
+    );
+}
+
+#[test]
+fn the_controls_of_a_page_do_nothing_while_the_window_closes() {
+    let mut harness = Harness::leaving(hanging_save);
+    let _waiting = harness.app.update(Message::Close);
+    harness.log();
+    let mut ui = simulator::simulator(harness.app.view());
+    ui.click("Press").expect("the button is on the page");
+    let messages: Vec<_> = ui.into_messages().collect();
+    for message in messages {
+        harness.send(message);
+    }
+    assert_eq!(harness.log(), [""; 0]);
+}
+
+#[test]
+fn the_compositors_close_request_asks_the_window_to_close() {
+    let harness = Harness::new();
+    let request = subscription::Event::Interaction {
+        window: harness.window,
+        event: Event::Window(window::Event::CloseRequested),
+        status: iced::event::Status::Ignored,
+    };
+    let messages: Vec<_> = subscription::into_recipes(harness.app.events())
+        .into_iter()
+        .flat_map(|recipe| {
+            let events = stream::iter([request.clone()]).boxed();
+            block_on(recipe.stream(events).collect::<Vec<_>>())
+        })
+        .collect();
+    assert!(matches!(messages[..], [Message::Close]));
+}
+
+#[test]
+fn a_task_that_panics_cannot_keep_the_window_open() {
+    let limit = Duration::from_millis(50);
+    let mut live = Live::leaving_each(panicking_save, quick_save, limit);
+    live.send(Message::Close);
+    live.run_until_closed();
+    assert_eq!(live.log.take(), ["Displays left", "closed"]);
+}
+
+#[test]
+fn a_task_that_blocks_its_thread_cannot_keep_the_window_open() {
+    static BUSY: Mutex<()> = Mutex::new(());
+    fn blocking_save() -> Task<&'static str> {
+        Task::future(async {
+            drop(BUSY.lock());
+            "saved"
+        })
+    }
+    let limit = Duration::from_millis(50);
+    let mut live = Live::leaving_each(blocking_save, quick_save, limit);
+    // The save blocks until this is dropped, which is before `live` waits for its threads.
+    let _busy = BUSY.lock();
+    live.send(Message::Close);
+    live.run_until_closed();
+    assert_eq!(live.log.take(), ["Displays left", "closed"]);
+}
+
+#[test]
+fn a_task_that_sends_a_message_and_then_blocks_cannot_keep_the_window_open() {
+    static BUSY: Mutex<()> = Mutex::new(());
+    fn blocking_save() -> Task<&'static str> {
+        let steps = stream::iter(["started", "saved"]).map(|step| {
+            if step == "saved" {
+                drop(BUSY.lock());
+            }
+            step
+        });
+        Task::run(steps, |step| step)
+    }
+    let limit = Duration::from_millis(50);
+    let mut live = Live::leaving_each(blocking_save, quick_save, limit);
+    let _busy = BUSY.lock();
+    live.send(Message::Close);
+    live.run_until_closed();
+    // The blocked thread may hold up the message, but not the limit.
+    assert_eq!(live.log.take().last().map(String::as_str), Some("closed"));
+}
+
+#[test]
+fn a_task_of_a_page_left_before_that_panicked_cannot_keep_the_window_open() {
+    let limit = Duration::from_millis(50);
+    let mut live = Live::leaving_each(panicking_save, quick_save, limit);
+    live.send(Message::Open(1));
+    live.send(Message::Close);
+    live.run_until_closed();
+    assert_eq!(
+        live.log.take(),
+        ["Displays left", "Sound left", "Sound got saved", "closed"]
+    );
+}
+
+#[test]
+fn a_task_that_ends_on_the_real_runtime_closes_the_window_before_the_limit() {
+    let mut live = Live::leaving_each(slow_save, quick_save, Duration::from_secs(600));
+    live.send(Message::Close);
+    live.run_until_closed();
+    assert_eq!(
+        live.log.take(),
+        ["Displays left", "Displays got saved", "closed"]
+    );
+}
+
+/// Runs itself in a second process, because the time limit ends the program.
+#[test]
+fn a_blocked_thread_cannot_keep_the_program_running_after_the_limit() {
+    const CHILD: &str = "IVALDI_TEST_CHILD";
+    const NAME: &str =
+        "window::tests::a_blocked_thread_cannot_keep_the_program_running_after_the_limit";
+    static BLOCKED: Barrier = Barrier::new(2);
+    fn endless_save() -> Task<&'static str> {
+        Task::future(async {
+            BLOCKED.wait();
+            loop {
+                thread::park();
+            }
+        })
+    }
+    if std::env::var_os(CHILD).is_some() {
+        let limit = Duration::from_millis(50);
+        let mut live = Live::leaving_each(endless_save, quick_save, limit);
+        live.app.end = Arc::new(end_program);
+        live.send(Message::Open(1));
+        BLOCKED.wait();
+        live.send(Message::Close);
+        // The runtime waits here for the blocked thread, as it does when iced ends.
+        drop(live);
+        unreachable!("the runtime does not wait for the blocked thread");
+    }
+    let program = std::env::current_exe().expect("the test has a program");
+    let output = assert_cmd::Command::new(program)
+        .args([NAME, "--exact", "--nocapture"])
+        .env(CHILD, "1")
+        .timeout(Duration::from_secs(20))
+        .output()
+        .expect("the second process starts");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("closed before the work"), "{stderr}");
+}
+
+#[test]
+fn the_limit_also_holds_when_the_method_of_the_page_does_not_return() {
+    static ENDED: AtomicBool = AtomicBool::new(false);
+    fn waits_on_the_ui_thread() -> Task<&'static str> {
+        let start = Instant::now();
+        while !ENDED.load(Ordering::SeqCst) {
+            assert!(start.elapsed() < Duration::from_secs(20), "no limit");
+            thread::sleep(Duration::from_millis(5));
+        }
+        Task::none()
+    }
+    let limit = Duration::from_millis(50);
+    let mut live = Live::leaving_each(waits_on_the_ui_thread, quick_save, limit);
+    live.app.end = Arc::new(|| ENDED.store(true, Ordering::SeqCst));
+    live.send(Message::Close);
+    assert!(ENDED.load(Ordering::SeqCst));
 }
