@@ -90,6 +90,9 @@ impl Page for Appearance {
             "reduced motion",
             "animation",
             "editor",
+            "colors",
+            "terminal",
+            "scrim",
             "copy",
             "rename",
         ]
@@ -152,8 +155,16 @@ impl Page for Appearance {
         save.map(Message::Selection)
     }
 
+    fn left(&mut self) -> Task<Message> {
+        self.editor.leave(&mut self.themes).map(Message::Editor)
+    }
+
     fn view<'a>(&'a self, theme: &'a Theme) -> Element<'a, Message> {
-        let error = self.selection.error().or_else(|| self.themes.error());
+        // A failed save of a color shows at its row, if that row is on the page.
+        let chosen = self.selection.value().map(|chosen| chosen.theme.as_str());
+        let at_row = chosen.and_then(|chosen| self.editor.failure_at(chosen, &self.themes));
+        let themes = self.themes.error().filter(|_| at_row.is_none());
+        let error = self.selection.error().or(themes);
         let body: Element<'a, Message> = match self.selection.value() {
             Some(chosen) => {
                 let themes = column![
@@ -161,8 +172,8 @@ impl Page for Appearance {
                     self.theme_list(theme, &chosen.theme),
                 ]
                 .spacing(theme.sizes.pill_gap);
-                let editor = self.themes.value().map(|installed| {
-                    let section = self.editor.view(theme, &chosen.theme, installed);
+                let editor = self.themes.value().map(|_| {
+                    let section = self.editor.view(theme, &chosen.theme, &self.themes);
                     section.map(Message::Editor)
                 });
                 column![container(look(theme, chosen)).id(LOOK), themes]

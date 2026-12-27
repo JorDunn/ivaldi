@@ -5,11 +5,12 @@ use std::fs;
 
 use iced::Task;
 use midgard::theme::{Catalog, ThemeFile, ThemeSource, Warning};
-use midgard_config::{Config, ConfigError};
+use midgard_config::{Config, ConfigError, ThemeEdit};
 use serde::{Serialize, Serializer};
 use toml::de::{DeTable, DeValue};
 
 use super::file::{Choice, Files, Installed, Source, Themes, own_folder, source_of};
+use super::written::{Key, quoted};
 use super::{Cause, Error, Event, Followed, News, Reading, cause, no_thread, save_choice};
 
 /// The longest id that is made from a name. A file name has to hold it.
@@ -65,6 +66,29 @@ impl Followed<Themes> {
         Task::future(async move { answer.await.unwrap_or_else(|_| (None, lost(), lost())) })
     }
 
+    /// Writes values in the user's own theme `id`, and takes out each key that has none, so
+    /// that what the theme is built on applies again. All of them or none. The page must
+    /// return the task from its `update`.
+    pub fn change(
+        &mut self,
+        id: String,
+        changes: Vec<(Key, Option<toml::Value>)>,
+    ) -> Task<Event<Vec<Installed>>> {
+        let value = self.value.clone();
+        self.queue(value, move |files| {
+            let edit = own_theme(files, &id)?;
+            let edit = changes
+                .into_iter()
+                .fold(edit, |edit, (key, value)| match value {
+                    Some(value) => edit.set(&key.to_string(), value),
+                    None => edit.remove(&key.to_string()),
+                });
+            edit.save()
+                .map(drop)
+                .map_err(|error| Error::Save(cause(error)))
+        })
+    }
+
     /// Gives the user's own theme `id` the name `name`. The page must return the task from
     /// its `update`.
     pub fn rename(&mut self, id: String, name: String) -> Task<Event<Vec<Installed>>> {
@@ -79,14 +103,19 @@ fn lost<T>() -> Event<T> {
     Event(News::Saved(Err(error.clone()), Reading::missing(error)))
 }
 
-fn rename(files: &Files, id: &str, name: &str) -> Result<(), Error> {
+/// An edit of the theme `id`, if it is the user's own.
+fn own_theme<'a>(files: &'a Files, id: &str) -> Result<ThemeEdit<'a>, Error> {
     // The page offers this only for such a file, but it may be another one by now.
     let catalog = Catalog::discover_in(&files.env);
     if source_of(&files.env, &catalog, id) != Source::Own {
         let message = format!("`{id}` is not a file in your themes folder");
         return Err(Error::Save(cause(message)));
     }
-    let saved = files.config.edit_theme(id).set("name", name).save();
+    Ok(files.config.edit_theme(id))
+}
+
+fn rename(files: &Files, id: &str, name: &str) -> Result<(), Error> {
+    let saved = own_theme(files, id)?.set("name", name).save();
     saved.map(drop).map_err(|error| Error::Save(cause(error)))
 }
 
@@ -252,25 +281,6 @@ fn flatten<'a>(
         path.pop();
     }
     Ok(())
-}
-
-/// A name as one part of a TOML key.
-fn quoted(name: &str) -> String {
-    let bare = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    if !name.is_empty() && name.chars().all(bare) {
-        return name.to_owned();
-    }
-    // A basic string: quotes, backslashes and control characters are escaped.
-    let mut quoted = String::from('"');
-    for c in name.chars() {
-        match c {
-            '"' | '\\' => quoted.extend(['\\', c]),
-            c if c.is_control() => quoted.push_str(&format!("\\u{:04X}", u32::from(c))),
-            c => quoted.push(c),
-        }
-    }
-    quoted.push('"');
-    quoted
 }
 
 /// A value of the picked theme's file, for the library to write.

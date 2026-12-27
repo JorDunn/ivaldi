@@ -9,28 +9,37 @@
 //!
 //! The editors for colors, type, shapes and motion go at the end of [`Editor::view`], after
 //! the rows for the name, and only for [`Target::Own`]: that is the one file that may be
-//! changed. They save through a method of `Followed<Themes>` beside
-//! [`Followed::rename`], so that their saves keep their order with the others and a failed
-//! one shows at the top of the page.
+//! changed. [`values`] is what they share: the value that a control shows, when it is saved
+//! through [`Followed::change`], how it is reset, and where a failed save shows.
+//! [`colors`] is the first of them.
 //!
 //! iced knows the control with the focus by its place. So the section has its controls and
 //! texts in the same places in every state: see [`Editor::view`].
 
+mod colors;
+pub mod values;
+
+use std::collections::BTreeSet;
+
 use iced::widget::text::{LineHeight, Wrapping};
-use iced::widget::{Column, Space, column, text_input};
+use iced::widget::{Column, Space, column, container, text_input};
 use iced::{Element, Fill, Task};
-use ivaldi::store::{Choice, Event, Followed, Installed, Source, Themes};
+use ivaldi::store::{Choice, Event, Followed, Installed, Key, Source, Themes, Written};
 use midgard::convert::ui_font;
 use midgard::theme::{Mode, PADDINGS, Selection, TypeRole};
 use midgard::widget::text::TextTier;
 use midgard::widget::{self, text};
 use midgard::{Theme, style};
 
+pub use self::colors::Section;
+use self::values::Values;
 use super::CHROME;
-use crate::focus::focusable;
+use crate::focus::{focus_in, focusable, on_vanish, restore, reveal};
 
 /// The id of the field for the name.
 const FIELD: &str = "theme-name";
+/// The id of the part of the section with the name.
+const NAME: &str = "theme-name-part";
 
 #[derive(Default)]
 pub struct Editor {
@@ -40,6 +49,10 @@ pub struct Editor {
     saving: Option<(String, String)>,
     /// What to say about a copy that is not built on the theme it was made from.
     made: Option<Made>,
+    /// The values of the theme file that are being changed.
+    values: Values,
+    /// The sections of colors that are open.
+    open: BTreeSet<Section>,
 }
 
 struct Made {
@@ -56,6 +69,24 @@ pub enum Message {
     /// The id is that of the copy, if its file was written.
     Created(Option<String>, Event<Vec<Installed>>, Event<Selection>),
     Renamed(Event<Vec<Installed>>),
+    /// Open or close a section of colors.
+    Toggle(Section),
+    /// The user chose a value in the theme with the id `theme`.
+    Set {
+        theme: String,
+        key: Key,
+        value: toml::Value,
+    },
+    /// Take the value out of the user's file.
+    Reset {
+        theme: String,
+        key: Key,
+    },
+    Values(values::Message),
+    /// The user has read the message about a failed save.
+    DismissFailure,
+    /// The control with the focus may have gone away.
+    Lost,
 }
 
 /// What the section can do with the chosen theme.
@@ -69,6 +100,12 @@ enum Target<'a> {
         base: Option<&'a str>,
         linked: bool,
     },
+}
+
+/// What the files of the theme with this id say, if it is the user's own and loads.
+fn written<'a>(themes: &'a Followed<Themes>, id: &str) -> Option<&'a Written> {
+    let installed = themes.value()?.iter().find(|theme| theme.id == id)?;
+    installed.written.as_deref()
 }
 
 /// The chosen theme, if it can be used.
@@ -123,9 +160,28 @@ impl Editor {
         (!name.is_empty() && !same && !self.saving()).then(|| name.to_owned())
     }
 
+    /// Whether a value waits to be saved or is being saved.
+    #[cfg(test)]
+    pub fn busy(&self) -> bool {
+        self.values.busy()
+    }
+
+    /// The user leaves the page: what waits is saved now.
+    pub fn leave(&mut self, themes: &mut Followed<Themes>) -> Task<Message> {
+        self.values.flush(themes).map(Message::Values)
+    }
+
+    /// The key whose failed save shows at its row, if that row is on the page.
+    pub fn failure_at<'a>(&'a self, chosen: &str, themes: &Followed<Themes>) -> Option<&'a Key> {
+        let written = written(themes, chosen)?;
+        let key = self.values.failed(themes)?;
+        colors::is_shown(written, &self.open, key).then_some(key)
+    }
+
     /// Forgets what was typed once it says what the file says, so that the field follows
     /// the file again. Not while a save runs: the file is about to say something else.
     pub fn settle(&mut self, selection: &Followed<Choice>, themes: &Followed<Themes>) {
+        self.values.settled(themes);
         if self.saving() {
             return;
         }
@@ -177,6 +233,46 @@ impl Editor {
                     _ => self.made = None,
                 }
             }
+            Message::Toggle(section) => {
+                if !self.open.remove(&section) {
+                    self.open.insert(section);
+                }
+            }
+            Message::Set { theme, key, value } => {
+                let row = written(themes, &theme).and_then(|w| colors::row_of(w, &key));
+                if let Some(row) = row {
+                    let save = self.values.set(&theme, row.key, value, row.file, themes);
+                    return save.map(Message::Values);
+                }
+            }
+            Message::Reset { theme, key } => {
+                let row = written(themes, &theme).and_then(|w| colors::row_of(w, &key));
+                if let Some(row) = row {
+                    let in_file = row.file.own.is_some();
+                    // Enter on a button with nothing to do sends nothing to be done.
+                    if row.resettable && self.values.is_written(&theme, &key, in_file) {
+                        let save = self.values.reset(&theme, row.key, in_file, themes);
+                        return save.map(Message::Values);
+                    }
+                }
+            }
+            Message::Values(message) => {
+                let saved = matches!(message, values::Message::Saved(..));
+                let task = self.values.update(message, themes).map(Message::Values);
+                if saved && self.values.failed(themes).is_some() {
+                    return Task::batch([task, reveal(colors::FAILURE)]);
+                }
+                return task;
+            }
+            Message::DismissFailure => {
+                let at = self.values.failed(themes).map(colors::first_row_id);
+                themes.dismiss();
+                // The message is gone with the button that had the focus.
+                if let Some(at) = at {
+                    return focus_in(at);
+                }
+            }
+            Message::Lost => return restore(NAME),
             Message::Renamed(new) => {
                 themes.update(new);
                 if let Some((id, name)) = self.saving.take() {
@@ -216,6 +312,7 @@ impl Editor {
         match target {
             Target::Own { .. } => {
                 self.saving = Some((chosen.clone(), name.clone()));
+                self.values.forget_failure();
                 themes.rename(chosen, name).map(Message::Renamed)
             }
             Target::Copy {
@@ -230,6 +327,7 @@ impl Editor {
                     ),
                 });
                 self.saving = Some((chosen.clone(), name.clone()));
+                self.values.forget_failure();
                 themes
                     .create(selection, chosen, name)
                     .map(|(copy, themes, choice)| Message::Created(copy, themes, choice))
@@ -237,11 +335,37 @@ impl Editor {
         }
     }
 
+    /// The name, and under it the colors of a theme of the user's own.
+    pub fn view<'a>(
+        &'a self,
+        theme: &'a Theme,
+        chosen: &'a str,
+        themes: &'a Followed<Themes>,
+    ) -> Element<'a, Message> {
+        let installed = themes.value().map(Vec::as_slice).unwrap_or_default();
+        let written = written(themes, chosen);
+        let failure = themes.error().zip(self.failure_at(chosen, themes));
+        let colors = written.map(|written| colors::View {
+            theme,
+            id: chosen,
+            written,
+            values: &self.values,
+            open: &self.open,
+            failure,
+        });
+        let parts = column![
+            container(self.name_part(theme, chosen, installed)).id(NAME),
+            colors::all(colors, theme.sizes.island_gap),
+        ]
+        .spacing(theme.sizes.island_gap);
+        on_vanish(parts, Message::Lost)
+    }
+
     /// The section has the same controls in the same places whatever the theme is and
     /// whatever runs: iced knows the control with the focus by its place, so one that came
     /// or went would take the focus with it. Text that is not always there is a space when
     /// it is not, and a button with nothing to do is still a stop.
-    pub fn view<'a>(
+    fn name_part<'a>(
         &'a self,
         theme: &'a Theme,
         chosen: &str,
