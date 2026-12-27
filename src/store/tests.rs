@@ -428,6 +428,8 @@ fn only_a_saved_change_of_the_mode_goes_to_the_color_scheme() {
     save_choice(&mut page, |choice| {
         choice.mode = Preference::Fixed(Mode::Dark)
     });
+    // So that the next mode does not take the place of this one before it is written.
+    assert!(store.finish(LIMIT));
     save_choice(&mut page, |choice| choice.mode = Preference::Auto);
     assert!(store.finish(LIMIT));
     let modes: Vec<_> = modes.try_iter().collect();
@@ -450,6 +452,36 @@ fn the_end_of_the_program_waits_for_the_color_scheme() {
     assert!(!store.finish(Duration::from_millis(20)));
     drop(release);
     assert!(store.finish(LIMIT));
+}
+
+#[test]
+fn a_stuck_color_scheme_holds_up_no_save_and_gets_the_newest_mode() {
+    let (dir, _) = folder(&[("theme.toml", "mode = \"light\"\n")]);
+    let (told, modes) = channel();
+    let (release, held) = channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let store = Store::in_dir_with_color_scheme(dir.path(), move |choice| {
+        let _ = told.send(choice.mode);
+        // Stuck until the sender is dropped.
+        let _ = held.lock().unwrap().recv();
+    });
+    let mut page = Page::open(store.selection());
+    let dark = Preference::Fixed(Mode::Dark);
+    let light = Preference::Fixed(Mode::Light);
+    save_choice(&mut page, move |choice| choice.mode = dark);
+    assert_eq!(modes.recv_timeout(LIMIT), Ok(dark));
+    for mode in [light, dark, light, Preference::Auto] {
+        save_choice(&mut page, move |choice| choice.mode = mode);
+    }
+    save_choice(&mut page, |choice| "classic".clone_into(&mut choice.theme));
+    let saved = read(theme(&dir));
+    assert!(saved.contains("mode = \"auto\""), "{saved}");
+    assert!(saved.contains("theme = \"classic\""), "{saved}");
+    drop(release);
+    assert!(store.finish(LIMIT));
+    // Only the newest of the modes that waited. `auto` writes nothing, so it takes the
+    // place of none.
+    assert_eq!(modes.try_iter().collect::<Vec<_>>(), [light]);
 }
 
 fn ids(themes: &[Installed]) -> Vec<&str> {

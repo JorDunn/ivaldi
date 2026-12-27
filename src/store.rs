@@ -79,6 +79,8 @@
 //! - **A save runs even when its page is left.** The program does not end before the last
 //!   save has, within a limit: see [`Store::finish`]. A failed save is also reported on
 //!   stderr, for when no page is left to show it.
+//! - **A save does not wait for the desktop's color scheme**, which has a thread of its
+//!   own. When modes change faster than it can be written, the newest one wins.
 //!
 //! An event only updates the value. Do not save in answer to one: that would loop.
 
@@ -101,7 +103,7 @@ use iced::futures::executor::block_on;
 use iced::futures::{SinkExt, Stream};
 use iced::{Subscription, Task, stream};
 use midgard::live::system;
-use midgard::theme::Selection;
+use midgard::theme::{Preference, Selection};
 use midgard_config::{Config, Edit};
 use serde::de::DeserializeOwned;
 
@@ -117,14 +119,18 @@ pub struct Store {
     jobs: mpsc::Sender<Job>,
     /// Tells the subscriptions of two stores apart.
     place: Config,
-    /// Tells the desktop's color scheme of a new mode.
-    color_scheme: ColorScheme,
+    /// The thread that tells the desktop's color scheme of a new mode.
+    color_scheme: mpsc::Sender<Scheme>,
 }
 
-type ColorScheme = Arc<dyn Fn(&Selection) + Send + Sync>;
+type ColorScheme = Box<dyn Fn(&Selection) + Send>;
 
-/// What a job still has to do when its answer is out.
-type After = Option<Box<dyn FnOnce()>>;
+/// What the color scheme's thread is asked to do.
+enum Scheme {
+    Write(Selection),
+    /// Answer when all that was asked before is written.
+    Done(mpsc::Sender<()>),
+}
 
 type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 
@@ -133,7 +139,7 @@ impl Store {
     /// file is read until a page asks.
     #[allow(clippy::new_without_default)] // It reads the environment.
     pub fn new() -> Self {
-        Self::start(Files::new(), Arc::new(sync_color_scheme))
+        Self::start(Files::new(), Box::new(sync_color_scheme))
     }
 
     /// The settings in `dir`, in place of the Midgard config folder, with the installed
@@ -146,12 +152,12 @@ impl Store {
     /// the desktop's color scheme. For tests.
     pub fn in_dir_with_color_scheme(
         dir: impl Into<PathBuf>,
-        write: impl Fn(&Selection) + Send + Sync + 'static,
+        write: impl Fn(&Selection) + Send + 'static,
     ) -> Self {
-        Self::start(Files::in_dir(dir.into()), Arc::new(write))
+        Self::start(Files::in_dir(dir.into()), Box::new(write))
     }
 
-    fn start(files: Files, color_scheme: ColorScheme) -> Self {
+    fn start(files: Files, write: ColorScheme) -> Self {
         let place = files.config.clone();
         let (jobs, queue) = mpsc::channel::<Job>();
         let mut worker = Worker { files, reads: 0 };
@@ -160,6 +166,15 @@ impl Store {
         let started = thread::Builder::new()
             .name("settings".to_owned())
             .spawn(move || queue.into_iter().for_each(|job| job(&mut worker)));
+        if let Err(error) = started {
+            report(&error);
+        }
+        let (color_scheme, queue) = mpsc::channel();
+        // Apart from the thread above, so that a desktop service that hangs holds up no
+        // save. It ends when the last sender is gone.
+        let started = thread::Builder::new()
+            .name("color-scheme".to_owned())
+            .spawn(move || write_color_schemes(&queue, &write));
         if let Err(error) = started {
             report(&error);
         }
@@ -191,15 +206,22 @@ impl Store {
         Followed::new(self.clone(), Themes)
     }
 
-    /// Waits until all saves that were asked for have ended, for at most `limit`. Returns
-    /// whether they have. Blocks, so call it only when the window is gone.
+    /// Waits until all saves that were asked for have ended, and the desktop's color
+    /// scheme is written, for at most `limit`. Returns whether they have. Blocks, so call
+    /// it only when the window is gone.
     pub fn finish(&self, limit: Duration) -> bool {
         let (done, wait) = mpsc::channel();
+        let color_scheme = self.color_scheme.clone();
+        // Through the saves' thread, so that it comes after what they ask of the other.
         let job: Job = Box::new(move |_| {
-            let _ = done.send(());
+            let _ = color_scheme.send(Scheme::Done(done));
         });
-        // Without the thread there are no saves to wait for.
-        self.jobs.send(job).is_err() || wait.recv_timeout(limit).is_ok()
+        let _ = self.jobs.send(job);
+        // Without one of the threads there is nothing to wait for: `done` is dropped.
+        !matches!(
+            wait.recv_timeout(limit),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        )
     }
 
     /// Queues `job` now, so the order of the calls is the order of the work. The answer
@@ -208,24 +230,8 @@ impl Store {
         &self,
         job: impl FnOnce(&mut Worker) -> R + Send + 'static,
     ) -> oneshot::Receiver<R> {
-        self.ask_then(|worker| (job(worker), None))
-    }
-
-    /// [`Store::ask`] for a job that has more to do once it has answered. The next job,
-    /// and so [`Store::finish`], waits for that too.
-    fn ask_then<R: Send + 'static>(
-        &self,
-        job: impl FnOnce(&mut Worker) -> (R, After) + Send + 'static,
-    ) -> oneshot::Receiver<R> {
         let (answer, wait) = oneshot::channel();
-        let job: Job = Box::new(move |worker| {
-            let (result, after) = job(worker);
-            let _ = answer.send(result);
-            // A panic here must not end the thread either.
-            if let Some(after) = after {
-                let _ = catch_unwind(AssertUnwindSafe(after));
-            }
-        });
+        let job: Job = Box::new(move |worker| drop(answer.send(job(worker))));
         let _ = self.jobs.send(job);
         wait
     }
@@ -250,17 +256,13 @@ impl Worker {
     fn save<F: File>(
         &mut self,
         file: &F,
-        change: impl FnOnce(&Files) -> Result<After, Error>,
-    ) -> (Event<F::Value>, After) {
-        let mut after = None;
-        let saved = guard(Error::Save, || {
-            after = change(&self.files)?;
-            Ok(())
-        });
+        change: impl FnOnce(&Files) -> Result<(), Error>,
+    ) -> Event<F::Value> {
+        let saved = guard(Error::Save, || change(&self.files));
         if let Err(error) = &saved {
             report(error);
         }
-        (Event(News::Saved(saved, self.read(file))), after)
+        Event(News::Saved(saved, self.read(file)))
     }
 }
 
@@ -269,6 +271,32 @@ impl Worker {
 fn guard<T>(kind: fn(Cause) -> Error, work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     catch_unwind(AssertUnwindSafe(work))
         .unwrap_or_else(|_| Err(kind(cause("the program made a mistake"))))
+}
+
+/// The work of the color scheme's thread. Of the modes that wait, only the newest is
+/// written, so that the color scheme never ends on an older one than `theme.toml`.
+fn write_color_schemes(queue: &mpsc::Receiver<Scheme>, write: &ColorScheme) {
+    while let Ok(first) = queue.recv() {
+        let mut newest: Option<Selection> = None;
+        let mut done = Vec::new();
+        for job in std::iter::once(first).chain(queue.try_iter()) {
+            match job {
+                // `auto` writes nothing, so it does not take the place of a mode that waits.
+                Scheme::Write(next) if next.mode != Preference::Auto || newest.is_none() => {
+                    newest = Some(next);
+                }
+                Scheme::Write(_) => {}
+                Scheme::Done(answer) => done.push(answer),
+            }
+        }
+        if let Some(selection) = newest {
+            // A panic must not end the thread.
+            let _ = catch_unwind(AssertUnwindSafe(|| write(&selection)));
+        }
+        for answer in done {
+            let _ = answer.send(());
+        }
+    }
 }
 
 /// GTK and Qt apps follow this and not `theme.toml`. The change is saved by now, so a
@@ -460,7 +488,7 @@ impl<F: File> Followed<F> {
     fn queue(
         &mut self,
         value: Option<F::Value>,
-        change: impl FnOnce(&Files) -> Result<After, Error> + Send + 'static,
+        change: impl FnOnce(&Files) -> Result<(), Error> + Send + 'static,
     ) -> Task<Event<F::Value>> {
         if self.saving == 0 {
             self.failed = None;
@@ -469,9 +497,7 @@ impl<F: File> Followed<F> {
         self.saving += 1;
         let file = self.file.clone();
         // Queued here and not in the task, which iced may run in another order or drop.
-        let answer = self
-            .store
-            .ask_then(move |worker| worker.save(&file, change));
+        let answer = self.store.ask(move |worker| worker.save(&file, change));
         Task::future(async move {
             answer.await.unwrap_or_else(|_| {
                 let error = Error::Save(no_thread());
@@ -499,8 +525,7 @@ where
         let table = self.file.name.clone();
         self.queue(Some(value), move |files| {
             let saved = edit(files.config.edit(&table)).save();
-            saved.map_err(|error| Error::Save(cause(error)))?;
-            Ok(None)
+            saved.map(drop).map_err(|error| Error::Save(cause(error)))
         })
     }
 }
@@ -530,9 +555,10 @@ impl Followed<Choice> {
             change(&mut selection);
             let saved = files.config.save_selection(&selection);
             saved.map_err(|error| Error::Save(cause(error)))?;
-            let after = (selection.mode != mode)
-                .then(|| Box::new(move || color_scheme(&selection)) as Box<dyn FnOnce()>);
-            Ok(after)
+            if selection.mode != mode {
+                let _ = color_scheme.send(Scheme::Write(selection));
+            }
+            Ok(())
         })
     }
 }
