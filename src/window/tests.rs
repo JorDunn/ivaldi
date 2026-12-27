@@ -5,7 +5,7 @@ mod page_files;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Barrier, Mutex, mpsc};
+use std::sync::{Barrier, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -857,12 +857,37 @@ fn a_task_that_ends_on_the_real_runtime_closes_the_window_before_the_limit() {
     );
 }
 
-/// Runs itself in a second process, because the time limit ends the program.
+/// Says to a test that it is the second process of itself.
+const CHILD: &str = "IVALDI_TEST_CHILD";
+
+/// Closes a window while a page that was left before has the thread that `save` blocks. The
+/// time limit ends the program.
+fn close_with_a_blocked_thread(save: Last, blocked: &Barrier) -> ! {
+    let limit = Duration::from_millis(50);
+    let mut live = Live::leaving_each(save, quick_save, limit);
+    live.app.end = Arc::new(end_program);
+    live.send(Message::Open(1));
+    blocked.wait();
+    live.send(Message::Close);
+    // The runtime waits here for the blocked thread, as it does when iced ends.
+    drop(live);
+    unreachable!("the runtime does not wait for the blocked thread");
+}
+
+/// Runs the test with this name again in a second process, because the time limit ends the
+/// program.
+fn second_process(name: &str) -> std::process::Output {
+    let program = std::env::current_exe().expect("the test has a program");
+    assert_cmd::Command::new(program)
+        .args([name, "--exact", "--nocapture"])
+        .env(CHILD, "1")
+        .timeout(Duration::from_secs(20))
+        .output()
+        .expect("the second process starts")
+}
+
 #[test]
 fn a_blocked_thread_cannot_keep_the_program_running_after_the_limit() {
-    const CHILD: &str = "IVALDI_TEST_CHILD";
-    const NAME: &str =
-        "window::tests::a_blocked_thread_cannot_keep_the_program_running_after_the_limit";
     static BLOCKED: Barrier = Barrier::new(2);
     fn endless_save() -> Task<&'static str> {
         Task::future(async {
@@ -873,26 +898,35 @@ fn a_blocked_thread_cannot_keep_the_program_running_after_the_limit() {
         })
     }
     if std::env::var_os(CHILD).is_some() {
-        let limit = Duration::from_millis(50);
-        let mut live = Live::leaving_each(endless_save, quick_save, limit);
-        live.app.end = Arc::new(end_program);
-        live.send(Message::Open(1));
-        BLOCKED.wait();
-        live.send(Message::Close);
-        // The runtime waits here for the blocked thread, as it does when iced ends.
-        drop(live);
-        unreachable!("the runtime does not wait for the blocked thread");
+        close_with_a_blocked_thread(endless_save, &BLOCKED);
     }
-    let program = std::env::current_exe().expect("the test has a program");
-    let output = assert_cmd::Command::new(program)
-        .args([NAME, "--exact", "--nocapture"])
-        .env(CHILD, "1")
-        .timeout(Duration::from_secs(20))
-        .output()
-        .expect("the second process starts");
+    let output = second_process(
+        "window::tests::a_blocked_thread_cannot_keep_the_program_running_after_the_limit",
+    );
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("closed before the work"), "{stderr}");
+}
+
+#[test]
+fn a_blocked_thread_that_holds_stderr_cannot_keep_the_program_running() {
+    static BLOCKED: Barrier = Barrier::new(2);
+    fn endless_save() -> Task<&'static str> {
+        Task::future(async {
+            let _held = io::stderr().lock();
+            BLOCKED.wait();
+            loop {
+                thread::park();
+            }
+        })
+    }
+    if std::env::var_os(CHILD).is_some() {
+        close_with_a_blocked_thread(endless_save, &BLOCKED);
+    }
+    let output = second_process(
+        "window::tests::a_blocked_thread_that_holds_stderr_cannot_keep_the_program_running",
+    );
+    assert_eq!(output.status.code(), Some(1));
 }
 
 #[test]
