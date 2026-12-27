@@ -537,6 +537,8 @@ fn the_keyboard_searches_opens_a_page_and_uses_its_control() {
     harness.key(Named::Tab);
     harness.write("wall");
     assert_eq!(harness.app.search, "wall");
+    // The button that clears the search is between the field and the list.
+    harness.key(Named::Tab);
     harness.key(Named::Tab);
     harness.key(Named::Enter);
     assert_eq!(harness.app.open, 1);
@@ -646,7 +648,9 @@ fn a_theme_change_restyles_the_open_window() {
 #[test]
 fn about_is_the_first_page_and_shows_the_version_and_the_theme() {
     let theme = Theme::classic(Mode::Dark);
-    let (app, _) = App::new(Arc::new(theme.clone()), pages::registry(), Arc::new(|| {}));
+    let dir = tempfile::tempdir().unwrap();
+    let pages = pages::registry(&Store::in_dir(dir.path()));
+    let (app, _) = App::new(Arc::new(theme.clone()), pages, Arc::new(|| {}));
     assert_eq!(app.pages[0].title(), "About");
     let mut ui = simulator::simulator(app.view());
     for shown in [env!("CARGO_PKG_VERSION"), theme.name.as_str(), "Dark"] {

@@ -1,0 +1,506 @@
+//! The one way a page loads, saves and follows the user's settings.
+//!
+//! [`Store`] stands for the Midgard config folder. A page asks it for the part that it
+//! shows, and keeps the [`Followed`] that it gets:
+//!
+//! - [`Store::table`]: one table of the shared `config.toml`, as the page's own type.
+//! - [`Store::selection`]: the theme, the mode and the motion setting in `theme.toml`.
+//!
+//! `midgard-config` and `midgard-theme` decide where the files are and how they are
+//! changed. Nothing here knows a path.
+//!
+//! # In a page
+//!
+//! ```
+//! use iced::{Element, Subscription, Task};
+//! use ivaldi::store::{Event, Followed, Store, Table};
+//! use serde::Deserialize;
+//!
+//! #[derive(Clone, Default, Deserialize)]
+//! #[serde(default)]
+//! struct Panel {
+//!     position: String,
+//! }
+//!
+//! #[derive(Clone)]
+//! enum Message {
+//!     Settings(Event<Panel>),
+//!     Move(String),
+//!     Dismiss,
+//! }
+//!
+//! struct Page {
+//!     panel: Followed<Table<Panel>>,
+//! }
+//!
+//! impl Page {
+//!     fn new(store: &Store) -> Self {
+//!         Self { panel: store.table("panel") }
+//!     }
+//!
+//!     // The first event brings the settings, so the page loads nothing in `opened`.
+//!     fn subscription(&self) -> Subscription<Message> {
+//!         self.panel.events().map(Message::Settings)
+//!     }
+//!
+//!     fn update(&mut self, message: Message) -> Task<Message> {
+//!         match message {
+//!             Message::Settings(event) => self.panel.update(event),
+//!             Message::Move(position) => {
+//!                 let shown = Panel { position: position.clone() };
+//!                 let save = self.panel.save(shown, |edit| edit.set("position", position));
+//!                 return save.map(Message::Settings);
+//!             }
+//!             Message::Dismiss => self.panel.dismiss(),
+//!         }
+//!         Task::none()
+//!     }
+//! }
+//! ```
+//!
+//! The page draws [`Followed::value`], which is `None` until the first event, and shows
+//! [`Followed::error`] as a message.
+//!
+//! # What a page can rely on
+//!
+//! - **The UI thread never waits for a file.** One thread of the store does all reads and
+//!   saves, one after the other. Saves land in the order of the calls, so the last value
+//!   wins.
+//! - **A save changes only the given keys**, in the file as it is at that moment. All else
+//!   in the file stays, comments and changes by other programs included.
+//! - **A control does not jump.** While saves run, the value is the one that the page set
+//!   last. After the last one it is what the file says, read after that save. A read that
+//!   is older than the last answer is ignored.
+//! - **After a failed save** the value is again what the file says, and the error says
+//!   why. A file that cannot be read gives the last value that could be, or else the
+//!   defaults, which are what the apps use.
+//! - **A save runs even when its page is left.** The program does not end before the last
+//!   save has, within a limit: see [`Store::finish`]. A failed save is also reported on
+//!   stderr, for when no page is left to show it.
+//!
+//! An event only updates the value. Do not save in answer to one: that would loop.
+
+mod file;
+#[cfg(test)]
+mod tests;
+
+use std::error::Error as StdError;
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::io::{self, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::Duration;
+
+use iced::futures::channel::{mpsc as async_mpsc, oneshot};
+use iced::futures::{SinkExt, Stream};
+use iced::{Subscription, Task, stream};
+use midgard::theme::Selection;
+use midgard_config::{Config, Edit};
+use serde::de::DeserializeOwned;
+
+use file::Files;
+pub use file::{Choice, File, Table};
+
+/// The user's settings files, and the thread that reads and saves them.
+///
+/// The program has one, and gives a clone of it to each page. Two stores do not know the
+/// order of each other's saves.
+#[derive(Clone)]
+pub struct Store {
+    jobs: mpsc::Sender<Job>,
+    /// Tells the subscriptions of two stores apart.
+    place: Config,
+}
+
+type Job = Box<dyn FnOnce(&mut Worker) + Send>;
+
+impl Store {
+    /// The settings of this user. The environment of the process decides the folder. No
+    /// file is read until a page asks.
+    #[allow(clippy::new_without_default)] // It reads the environment.
+    pub fn new() -> Self {
+        Self::start(Files::new())
+    }
+
+    /// The settings in `dir`, in place of the Midgard config folder. For tests.
+    pub fn in_dir(dir: impl Into<PathBuf>) -> Self {
+        Self::start(Files::in_dir(dir.into()))
+    }
+
+    fn start(files: Files) -> Self {
+        let place = files.config.clone();
+        let (jobs, queue) = mpsc::channel::<Job>();
+        let mut worker = Worker { files, reads: 0 };
+        // The thread ends when the last clone of the store is gone. If it cannot start,
+        // each job answers with an error, because the queue is gone.
+        let started = thread::Builder::new()
+            .name("settings".to_owned())
+            .spawn(move || queue.into_iter().for_each(|job| job(&mut worker)));
+        if let Err(error) = started {
+            report(&error);
+        }
+        Self { jobs, place }
+    }
+
+    /// One top-level table of `config.toml`, such as `"panel"`.
+    ///
+    /// `T` describes it as in [`Config::load`]: put `#[serde(default)]` on the type. A
+    /// table with keys that are not known in advance can be a map.
+    pub fn table<T>(&self, name: impl Into<String>) -> Followed<Table<T>>
+    where
+        T: DeserializeOwned + Default + Clone + Send + Sync + 'static,
+    {
+        Followed::new(self.clone(), Table::new(name.into()))
+    }
+
+    /// The theme, the mode and the motion setting that the user chose.
+    pub fn selection(&self) -> Followed<Choice> {
+        Followed::new(self.clone(), Choice)
+    }
+
+    /// Waits until all saves that were asked for have ended, for at most `limit`. Returns
+    /// whether they have. Blocks, so call it only when the window is gone.
+    pub fn finish(&self, limit: Duration) -> bool {
+        let (done, wait) = mpsc::channel();
+        let job: Job = Box::new(move |_| {
+            let _ = done.send(());
+        });
+        // Without the thread there are no saves to wait for.
+        self.jobs.send(job).is_err() || wait.recv_timeout(limit).is_ok()
+    }
+
+    /// Queues `job` now, so the order of the calls is the order of the work. The answer
+    /// is an error only when the thread could not start.
+    fn ask<R: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Worker) -> R + Send + 'static,
+    ) -> oneshot::Receiver<R> {
+        let (answer, wait) = oneshot::channel();
+        let job: Job = Box::new(move |worker| drop(answer.send(job(worker))));
+        let _ = self.jobs.send(job);
+        wait
+    }
+}
+
+/// The store's thread.
+struct Worker {
+    files: Files,
+    /// How many reads there were.
+    reads: u64,
+}
+
+impl Worker {
+    fn read<F: File>(&mut self, file: &F) -> Reading<F::Value> {
+        self.reads += 1;
+        Reading {
+            number: self.reads,
+            found: guard(Error::Load, || file.read(&self.files)),
+        }
+    }
+
+    fn save<F: File>(
+        &mut self,
+        file: &F,
+        change: impl FnOnce(&Files) -> Result<(), Error>,
+    ) -> Event<F::Value> {
+        let saved = guard(Error::Save, || change(&self.files));
+        if let Err(error) = &saved {
+            report(error);
+        }
+        Event(News::Saved(saved, self.read(file)))
+    }
+}
+
+/// Runs work that calls code of a page. A panic there must not end the thread, or the
+/// saves of every other page would be lost.
+fn guard<T>(kind: fn(Cause) -> Error, work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    catch_unwind(AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err(kind(cause("the program made a mistake"))))
+}
+
+/// `eprintln!` would panic when stderr is closed.
+fn report(error: &dyn fmt::Display) {
+    let _ = writeln!(io::stderr(), "ivaldi: {error}");
+}
+
+/// Why settings could not be loaded, saved or followed. Its text is ready to be shown.
+#[derive(Debug, Clone)]
+pub enum Error {
+    /// The file, or the part of it that was asked for, cannot be read.
+    Load(Cause),
+    /// The file is as it was before the save.
+    Save(Cause),
+    /// The value is right for now, but later changes by other programs will not show.
+    Follow(Cause),
+}
+
+/// What the library said.
+pub type Cause = Arc<dyn StdError + Send + Sync>;
+
+fn cause(error: impl Into<Box<dyn StdError + Send + Sync>>) -> Cause {
+    Arc::from(error.into())
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Load(cause) => write!(f, "The settings cannot be read: {cause}"),
+            Self::Save(cause) => write!(f, "The change was not saved: {cause}"),
+            Self::Follow(cause) => {
+                write!(f, "Changes by other programs will not show here: {cause}")
+            }
+        }
+    }
+}
+
+impl StdError for Error {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        let (Self::Load(cause) | Self::Save(cause) | Self::Follow(cause)) = self;
+        Some(&**cause)
+    }
+}
+
+/// News about the settings, for [`Followed::update`].
+#[derive(Debug, Clone)]
+pub struct Event<T>(News<T>);
+
+#[derive(Debug, Clone)]
+enum News<T> {
+    Read(Reading<T>),
+    /// A save has ended, and this is what the file says after it.
+    Saved(Result<(), Error>, Reading<T>),
+    NotFollowed(Error),
+}
+
+/// What the file said at one moment.
+#[derive(Debug, Clone)]
+struct Reading<T> {
+    /// A higher number is a later read, with every save before it.
+    number: u64,
+    found: Result<T, Error>,
+}
+
+impl<T> Reading<T> {
+    /// The answer when there is no thread to read with. It counts as the first read, so it
+    /// gives the page the defaults to show with the error.
+    fn missing(error: Error) -> Self {
+        Self {
+            number: 1,
+            found: Err(error),
+        }
+    }
+}
+
+fn no_thread() -> Cause {
+    cause("the program could not start a thread")
+}
+
+/// A part of the settings, as a page shows it. See the [module docs](self).
+pub struct Followed<F: File> {
+    store: Store,
+    file: F,
+    /// What the controls show.
+    value: Option<F::Value>,
+    /// What the file said last.
+    on_disk: Option<F::Value>,
+    /// The number of the reading in `on_disk`.
+    newest: u64,
+    /// How many saves have not answered yet.
+    saving: usize,
+    error: Option<Error>,
+}
+
+impl<F: File> Followed<F> {
+    fn new(store: Store, file: F) -> Self {
+        Self {
+            store,
+            file,
+            value: None,
+            on_disk: None,
+            newest: 0,
+            saving: 0,
+            error: None,
+        }
+    }
+
+    /// What the controls show. `None` until the file was read once.
+    pub fn value(&self) -> Option<&F::Value> {
+        self.value.as_ref()
+    }
+
+    /// What went wrong last, to show as a message. A problem with the file goes away when
+    /// the file is mended, and a failed save when the user makes another change.
+    pub fn error(&self) -> Option<&Error> {
+        self.error.as_ref()
+    }
+
+    /// The user has read the message.
+    pub fn dismiss(&mut self) {
+        self.error = None;
+    }
+
+    /// The settings now, and again after each change to the file. For the page's
+    /// `subscription`, which runs while the page is open.
+    pub fn events(&self) -> Subscription<Event<F::Value>> {
+        let follow = Follow {
+            store: self.store.clone(),
+            file: self.file.clone(),
+        };
+        Subscription::run_with(follow, Follow::events)
+    }
+
+    /// Takes the news in. Give it every event of [`events`](Self::events) and of a save.
+    pub fn update(&mut self, event: Event<F::Value>) {
+        match event.0 {
+            News::Read(reading) => self.take(reading),
+            News::Saved(saved, reading) => {
+                self.saving -= 1;
+                self.take(reading);
+                if let Err(error) = saved {
+                    self.error = Some(error);
+                }
+            }
+            News::NotFollowed(error) => self.error = Some(error),
+        }
+    }
+
+    fn take(&mut self, reading: Reading<F::Value>) {
+        // Tasks and subscriptions do not wait for each other, so an old one can be late.
+        if reading.number > self.newest {
+            self.newest = reading.number;
+            match reading.found {
+                Ok(value) => {
+                    self.on_disk = Some(value);
+                    if matches!(self.error, Some(Error::Load(_))) {
+                        self.error = None;
+                    }
+                }
+                Err(error) => {
+                    self.on_disk.get_or_insert_default();
+                    self.error = Some(error);
+                }
+            }
+        }
+        if self.saving == 0 {
+            self.value.clone_from(&self.on_disk);
+        }
+    }
+
+    /// Queues a save. `value` is what the controls show until it has ended.
+    fn queue(
+        &mut self,
+        value: Option<F::Value>,
+        change: impl FnOnce(&Files) -> Result<(), Error> + Send + 'static,
+    ) -> Task<Event<F::Value>> {
+        if self.saving == 0 && matches!(self.error, Some(Error::Save(_))) {
+            self.error = None;
+        }
+        self.value = value;
+        self.saving += 1;
+        let file = self.file.clone();
+        // Queued here and not in the task, which iced may run in another order or drop.
+        let answer = self.store.ask(move |worker| worker.save(&file, change));
+        Task::future(async move {
+            answer.await.unwrap_or_else(|_| {
+                let error = Error::Save(no_thread());
+                let reading = Reading::missing(error.clone());
+                Event(News::Saved(Err(error), reading))
+            })
+        })
+    }
+}
+
+impl<T> Followed<Table<T>>
+where
+    T: DeserializeOwned + Default + Clone + Send + Sync + 'static,
+{
+    /// Saves the changes that `edit` makes to the table: see [`Edit::set`] and
+    /// [`Edit::remove`]. The page must return the task from its `update`.
+    ///
+    /// `value` is the table with these changes in it, for the controls to show until the
+    /// save has ended.
+    pub fn save(
+        &mut self,
+        value: T,
+        edit: impl for<'a> FnOnce(Edit<'a>) -> Edit<'a> + Send + 'static,
+    ) -> Task<Event<T>> {
+        let table = self.file.name.clone();
+        self.queue(Some(value), move |files| {
+            let saved = edit(files.config.edit(&table)).save();
+            saved.map(drop).map_err(|error| Error::Save(cause(error)))
+        })
+    }
+}
+
+impl Followed<Choice> {
+    /// Saves what `change` changes in the choice. The page must return the task from its
+    /// `update`.
+    ///
+    /// `change` runs twice: on the value that the controls show, and on what the file says
+    /// when the save has its turn. So it should set only what the user changed; another
+    /// program may have changed the rest.
+    ///
+    /// This does not set the light or dark setting of GTK and Qt apps. After a change of
+    /// the mode, a page also calls `midgard::live::system::sync_color_scheme`.
+    pub fn save(
+        &mut self,
+        change: impl Fn(&mut Selection) + Send + 'static,
+    ) -> Task<Event<Selection>> {
+        let mut shown = self.value.clone();
+        if let Some(shown) = &mut shown {
+            change(shown);
+        }
+        self.queue(shown, move |files| {
+            let mut selection = file::read_selection(files).map_err(Error::Save)?;
+            change(&mut selection);
+            let saved = files.config.save_selection(&selection);
+            saved.map(drop).map_err(|error| Error::Save(cause(error)))
+        })
+    }
+}
+
+/// What the subscription of [`Followed::events`] is made of, and known by.
+struct Follow<F> {
+    store: Store,
+    file: F,
+}
+
+impl<F: Hash> Hash for Follow<F> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.store.place.hash(state);
+        self.file.hash(state);
+    }
+}
+
+impl<F: File> Follow<F> {
+    fn events(&self) -> impl Stream<Item = Event<F::Value>> + use<F> {
+        let (store, file) = (self.store.clone(), self.file.clone());
+        stream::channel(1, async move |mut out: async_mpsc::Sender<_>| {
+            // Watched before it is read, so that no change falls between the two.
+            let watched = file.clone();
+            let mut signal = store.ask(move |worker| watched.watch(&worker.files)).await;
+            loop {
+                let reader = file.clone();
+                let reading = store.ask(move |worker| worker.read(&reader)).await;
+                let reading =
+                    reading.unwrap_or_else(|_| Reading::missing(Error::Load(no_thread())));
+                if out.send(Event(News::Read(reading))).await.is_err() {
+                    return;
+                }
+                let Ok(signal) = &mut signal else { return };
+                loop {
+                    match signal.next().await {
+                        Some(Ok(())) => break,
+                        Some(Err(error)) => {
+                            let _ = out.send(Event(News::NotFollowed(error))).await;
+                        }
+                        None => return,
+                    }
+                }
+            }
+        })
+    }
+}
