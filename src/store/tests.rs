@@ -337,7 +337,9 @@ fn a_failed_save_stays_visible_when_a_later_one_in_the_row_works() {
     let good = page
         .followed
         .save(panel("top", 2), |edit| edit.set("height", 2));
+    // The answer of the failed save comes first, so that the later one could clear it.
     page.run(bad);
+    page.until(|page| page.saving == 1);
     page.run(good);
     page.until_saved();
     assert_eq!(page.followed.value(), Some(&panel("top", 2)));
@@ -348,6 +350,49 @@ fn a_failed_save_stays_visible_when_a_later_one_in_the_row_works() {
         .save(panel("top", 3), |edit| edit.set("height", 3));
     page.run(next);
     page.until_saved();
+    assert_eq!(page.error(), "");
+}
+
+#[test]
+fn a_failed_save_stays_visible_when_the_file_breaks_and_is_mended() {
+    let (dir, store) = folder(&[("config.toml", PANEL)]);
+    let mut page = Page::open(store.table::<Panel>("panel"));
+    let bad = page
+        .followed
+        .save(panel("top", 1), |edit| edit.set("not a key", 1));
+    page.run(bad);
+    page.until_saved();
+    let failed = page.error();
+
+    fs::write(config(&dir), "[panel\n").unwrap();
+    // Read by hand, so that the test knows that the news has arrived.
+    let file = page.followed.file.clone();
+    let broken = block_on(store.ask(move |worker| worker.read(&file))).unwrap();
+    page.followed.update(Event(News::Read(broken)));
+    assert_eq!(page.error(), failed);
+
+    fs::write(config(&dir), "[panel]\nheight = 4\n").unwrap();
+    page.until(|page| page.value() == Some(&panel("left", 4)));
+    assert_eq!(page.error(), failed);
+
+    page.followed.dismiss();
+    assert_eq!(page.error(), "");
+}
+
+#[test]
+fn a_file_that_is_still_broken_shows_after_the_failed_save_is_dismissed() {
+    let (dir, store) = folder(&[("config.toml", PANEL)]);
+    let mut page = Page::open(store.table::<Panel>("panel"));
+    fs::write(config(&dir), "[panel\n").unwrap();
+    page.until(|page| page.error().is_some());
+    let save = page
+        .followed
+        .save(panel("top", 9), |edit| edit.set("height", 9));
+    page.run(save);
+    page.until_saved();
+    page.followed.dismiss();
+    assert!(matches!(page.followed.error(), Some(Error::Load(_))));
+    page.followed.dismiss();
     assert_eq!(page.error(), "");
 }
 

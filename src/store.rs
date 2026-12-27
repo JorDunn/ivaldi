@@ -73,7 +73,8 @@
 //!   is older than the last answer is ignored.
 //! - **After a failed save** the value is again what the file says, and the error says
 //!   why. A file that cannot be read gives the last value that could be, or else the
-//!   defaults, which are what the apps use.
+//!   defaults, which are what the apps use. The message of a failed save stays until the
+//!   next change or until the user dismisses it, whatever happens to the file meanwhile.
 //! - **A save runs even when its page is left.** The program does not end before the last
 //!   save has, within a limit: see [`Store::finish`]. A failed save is also reported on
 //!   stderr, for when no page is left to show it.
@@ -310,7 +311,11 @@ pub struct Followed<F: File> {
     newest: u64,
     /// How many saves have not answered yet.
     saving: usize,
+    /// Why the file cannot be read or followed.
     error: Option<Error>,
+    /// Why the last save failed. Kept apart, so that news about the file cannot replace
+    /// it or take it away.
+    failed: Option<Error>,
 }
 
 impl<F: File> Followed<F> {
@@ -323,6 +328,7 @@ impl<F: File> Followed<F> {
             newest: 0,
             saving: 0,
             error: None,
+            failed: None,
         }
     }
 
@@ -331,15 +337,19 @@ impl<F: File> Followed<F> {
         self.value.as_ref()
     }
 
-    /// What went wrong last, to show as a message. A problem with the file goes away when
-    /// the file is mended, and a failed save when the user makes another change.
+    /// What to show as a message: a failed save, or else a problem with the file. A
+    /// failed save stays until the user makes another change or dismisses it. A problem
+    /// with the file goes away when the file is mended.
     pub fn error(&self) -> Option<&Error> {
-        self.error.as_ref()
+        self.failed.as_ref().or(self.error.as_ref())
     }
 
-    /// The user has read the message.
+    /// The user has read the message. A problem with the file that was behind a failed
+    /// save shows next.
     pub fn dismiss(&mut self) {
-        self.error = None;
+        if self.failed.take().is_none() {
+            self.error = None;
+        }
     }
 
     /// The settings now, and again after each change to the file. For the page's
@@ -360,7 +370,7 @@ impl<F: File> Followed<F> {
                 self.saving -= 1;
                 self.take(reading);
                 if let Err(error) = saved {
-                    self.error = Some(error);
+                    self.failed = Some(error);
                 }
             }
             News::NotFollowed(error) => self.error = Some(error),
@@ -395,8 +405,8 @@ impl<F: File> Followed<F> {
         value: Option<F::Value>,
         change: impl FnOnce(&Files) -> Result<(), Error> + Send + 'static,
     ) -> Task<Event<F::Value>> {
-        if self.saving == 0 && matches!(self.error, Some(Error::Save(_))) {
-            self.error = None;
+        if self.saving == 0 {
+            self.failed = None;
         }
         self.value = value;
         self.saving += 1;
