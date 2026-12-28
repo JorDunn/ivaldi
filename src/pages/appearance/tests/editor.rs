@@ -643,11 +643,16 @@ impl Keyboard {
 
     /// Whether the focus is in the row of this color.
     pub(super) fn in_row(&mut self, open: &Open, path: &str) -> bool {
+        self.in_id(open, &format!("theme-color:{path}"))
+    }
+
+    /// Whether the focus is in the container with the id `target`.
+    pub(super) fn in_id(&mut self, open: &Open, target: &str) -> bool {
         let control = self.focused(open);
         let theme = Theme::classic(Mode::Dark);
         let view = open.page.view(&theme);
         let mut ui = simulator::Simulator::with_size(iced::Settings::default(), self.size, view);
-        let row = ui.find(Id::from(format!("theme-color:{path}")));
+        let row = ui.find(Id::from(target.to_owned()));
         row.is_ok_and(|row| row.bounds().contains(control.center()))
     }
 

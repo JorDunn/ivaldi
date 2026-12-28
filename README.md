@@ -83,6 +83,13 @@ follows. Only that key is written; your palette and comments stay. **Reset** rem
 your file says, so that the value of the base theme applies again. Contrast warnings are
 shown at the colors that they are about, and never stop a save.
 
+Under **Fonts and type sizes**, a theme of your own also has its three font families, chosen
+from the installed fonts, the line height that all text shares, and the case of section
+labels. Each type role has a part that **Show** opens, with its family (one of the three),
+size, weight, tracking and case. A size goes from 1 to 200, and the bar's not below
+Midgard's floor of 13; a line height goes from 0.5 to 3. Tracking is saved, but the apps do
+not draw it yet. These values are saved and reset as the colors are.
+
 A search field above the page list finds pages by title and by keyword. Everything works
 from the keyboard:
 
@@ -94,7 +101,8 @@ from the keyboard:
 | Enter | In the name of a theme: save it |
 | Enter, Escape | In a color picker: keep the color, or go back to the one before |
 | Arrows, Page Up and Down, Home, End | In a color picker or a slider: change the value |
-| Left, Right | Change the mode or reduced motion, on the Appearance page |
+| Enter, then Up, Down, Enter | In a font picker: choose a font. Typing searches, Escape goes back |
+| Left, Right | Change the mode, reduced motion, or a role's family or case, on the Appearance page |
 | Up, Down | Choose another value in the menu that has the focus. A typed value stays in it |
 | Up, Down, then Enter | The same in a menu of the Displays page. Escape goes back |
 | Enter, or leaving the field | Save the text in a field |
@@ -121,7 +129,7 @@ display and reads and writes no settings. See
 Planned: page files in the repos of the apps, and more pages here, for the settings of every
 part of the desktop, such as:
 
-- appearance: editors for a theme's type, shapes and motion
+- appearance: editors for a theme's shapes and motion
 - wallpaper: desktop, lock screen and greeter
 - panel
 - lock screen
