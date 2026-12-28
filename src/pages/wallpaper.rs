@@ -129,8 +129,10 @@ pub enum Message {
     Checked(Result<String, String>),
     Preview(PathBuf, Thumbnail),
     Remove,
-    /// The user has read the message.
+    /// The user has read why the settings were not read or saved.
     Dismiss,
+    /// The user has read why the last choice was not taken.
+    DismissRefused,
 }
 
 impl Page for Wallpaper {
@@ -231,14 +233,17 @@ impl Page for Wallpaper {
             }
             Message::Remove => Task::none(),
             Message::Dismiss => {
-                if self.refused.take().is_none() {
-                    if self.shared.error().is_some() {
-                        self.shared.dismiss();
-                    } else {
-                        self.lockscreen.dismiss();
-                    }
+                // The one that is shown.
+                if self.shared.error().is_some() {
+                    self.shared.dismiss();
+                } else {
+                    self.lockscreen.dismiss();
                 }
                 // The message is gone with the button that had the focus.
+                focus_in(ACTIONS)
+            }
+            Message::DismissRefused => {
+                self.refused = None;
                 focus_in(ACTIONS)
             }
         };
@@ -253,7 +258,7 @@ impl Page for Wallpaper {
                     status: BannerStatus::Danger,
                     text: reason.as_str().into(),
                     action: None,
-                    on_dismiss: Some(Message::Dismiss),
+                    on_dismiss: Some(Message::DismissRefused),
                 };
                 container(widget::banner(theme, CHROME, banner))
                     .padding(iced::Padding::ZERO.bottom(theme.sizes.island_gap))
@@ -281,10 +286,24 @@ impl Wallpaper {
             .preview
             .as_ref()
             .map(|(_, shown)| widget::thumbnail(theme, CHROME, shown, PREVIEW, None));
+        // With an image of its own, the lock screen takes no part in what is chosen here.
+        let own = self
+            .lockscreen
+            .value()
+            .and_then(|table| table.get("wallpaper")?.as_str());
         let words = match self.path() {
             Some(path) => path.display().to_string(),
+            None if own.is_some() => "No wallpaper. The desktop has a plain background.".to_owned(),
             None => {
                 "No wallpaper. The desktop and the lock screen have a plain background.".to_owned()
+            }
+        };
+        // The desktop does not draw a file again while its path stays the same.
+        let when = match own {
+            Some(_) => "The desktop changes at once when you choose another file.",
+            None => {
+                "The desktop changes at once when you choose another file, and the lock screen \
+                 at the next lock."
             }
         };
         let choose = (!self.choosing).then_some(Message::Choose);
@@ -300,10 +319,6 @@ impl Wallpaper {
                 .width(Fill)
                 .wrapping(Wrapping::WordOrGlyph)
         };
-        let own = self
-            .lockscreen
-            .value()
-            .and_then(|table| table.get("wallpaper")?.as_str());
         let own = own.map(|own| {
             line(format!(
                 "The lock screen does not use this image: it has a wallpaper of its own, \
@@ -314,9 +329,7 @@ impl Wallpaper {
             .push(preview)
             .push(line(words))
             .push(container(actions).id(ACTIONS))
-            .push(line(
-                "The desktop changes at once, and the lock screen at the next lock.".to_owned(),
-            ))
+            .push(line(when.to_owned()))
             .push(own)
             .push(line(
                 "The login screen is set separately, with `use_on_login_screen` and \

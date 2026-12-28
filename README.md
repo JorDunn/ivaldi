@@ -26,8 +26,8 @@ The third page, **Wallpaper**, chooses the one image of the desktop and the lock
 preview. **Choose image** opens the desktop's file picker and takes a JPEG, PNG or WebP
 image; a file that cannot be read as one is refused with the reason, and nothing changes.
 **Remove wallpaper** goes back to the plain background. The desktop, which
-[vordr](https://github.com/MidgardDesktop/vordr) draws, changes at once, and the lock screen
-at the next lock. The page says when `[lockscreen]` has a `wallpaper` of its own, which the
+[vordr](https://github.com/MidgardDesktop/vordr) draws, changes at once when another file is
+chosen, and the lock screen at the next lock. The page says when `[lockscreen]` has a `wallpaper` of its own, which the
 lock screen then uses instead. The login screen is set separately, with
 `use_on_login_screen` and `login_screen_path` under `[wallpaper]`; the page leaves those
 keys alone.

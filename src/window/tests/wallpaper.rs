@@ -83,15 +83,63 @@ fn the_page_shows_the_image_in_force_and_what_is_set_elsewhere() {
 }
 
 #[test]
-fn a_wallpaper_of_the_lock_screen_is_named() {
+fn a_wallpaper_of_the_lock_screen_is_named_and_nothing_speaks_for_that_screen() {
     let (mut trial, _) = open("[lockscreen]\nwallpaper = \"/srv/lock.png\"\n");
     trial.until("the lock screen", |trial| {
         says(trial, "a wallpaper of its own")
     });
     assert!(says(&trial, "/srv/lock.png"));
+    assert!(says(
+        &trial,
+        "No wallpaper. The desktop has a plain background."
+    ));
+    assert!(says(
+        &trial,
+        "The desktop changes at once when you choose another file."
+    ));
+    assert!(!says(&trial, "at the next lock"));
+    let first = path_in(&trial, "first.png");
+    let with_path =
+        format!("[wallpaper]\npath = \"{first}\"\n[lockscreen]\nwallpaper = \"/srv/lock.png\"\n");
+    trial.outside(&with_path, |trial| says(trial, &first));
+    assert!(!says(&trial, "at the next lock"));
     trial.outside("[lockscreen]\n", |trial| {
-        !says(trial, "a wallpaper of its own")
+        !says(trial, "a wallpaper of its own") && says(trial, "No wallpaper")
     });
+    assert!(says(
+        &trial,
+        "The desktop and the lock screen have a plain background."
+    ));
+    assert!(says(
+        &trial,
+        "The desktop changes at once when you choose another file, and the lock screen at the \
+         next lock."
+    ));
+}
+
+#[test]
+fn each_message_is_closed_by_its_own_button() {
+    // How many stops the button of the message is before the first button of the page.
+    for (back, closed, left) in [
+        (2, "The change was not saved", "was not set"),
+        (1, "was not set", "The change was not saved"),
+    ] {
+        let (mut trial, answers) = open("");
+        let first = path_in(&trial, "first.png");
+        answers.borrow_mut().push_back(Ok(Some(first)));
+        trial.without_access(|trial| trial.click(CHOOSE));
+        let missing = path_in(&trial, "missing.png");
+        choose(&mut trial, &answers, Ok(Some(missing)));
+        assert!(says(&trial, closed) && says(&trial, left));
+        trial.focus("wallpaper-actions".to_owned());
+        for _ in 0..back {
+            let tab = Key::Named(Named::Tab);
+            trial.window.key_with(tab, Modifiers::SHIFT);
+        }
+        trial.window.key(Named::Enter);
+        assert!(!says(&trial, closed), "{closed}");
+        assert!(says(&trial, left), "{left}");
+    }
 }
 
 #[test]
