@@ -19,6 +19,7 @@ use midgard_config::{Config, ConfigError, Loaded, Watcher};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer, IgnoredAny};
 
+use super::written::Written;
 use super::{Cause, Error, cause};
 
 /// How often [`changes`] looks at a file. An edit shows after one to two of these, and a
@@ -155,6 +156,8 @@ pub struct Installed {
     pub source: Source,
     /// The id that the theme's file names in `extends`.
     pub base: Option<String>,
+    /// What the files of a theme of the user's own say, if it loads.
+    pub written: Option<Arc<Written>>,
 }
 
 /// Where a theme comes from, which says whether it may be changed.
@@ -225,11 +228,23 @@ impl File for Themes {
                 dark: resolve(Mode::Dark)?,
             }))
         };
-        let installed = |id: &str| Installed {
-            id: id.to_owned(),
-            looks: load(id).map_err(|error: ThemeError| reason(&error).into()),
-            source: source_of(&files.env, &catalog, id),
-            base: catalog.extends(id),
+        let installed = |id: &str| {
+            let looks: Result<Arc<Looks>, Arc<str>> =
+                load(id).map_err(|error: ThemeError| reason(&error).into());
+            let source = source_of(&files.env, &catalog, id);
+            let written = looks
+                .as_ref()
+                .ok()
+                .filter(|_| source == Source::Own)
+                .and_then(|looks| Written::read(&catalog, id, [&looks.light, &looks.dark]))
+                .map(Arc::new);
+            Installed {
+                id: id.to_owned(),
+                looks,
+                source,
+                base: catalog.extends(id),
+                written,
+            }
         };
         Ok(catalog.ids().map(installed).collect())
     }

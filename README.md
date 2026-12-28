@@ -55,6 +55,16 @@ your own, the section renames it in its file; Enter or **Save name** saves the n
 file is replaced or removed, and a theme file that is a link to a file outside your
 `themes` folder is not changed.
 
+A theme of your own also has its colors there. Each ground of the theme, and each set of
+terminal colors, has a section that says which modes use it; **Show colors** opens it. A
+row names the color, gives its key in the theme file, and says where the color in force
+comes from: your file, the theme that it is built on, another ground, or Midgard's own
+rules. The swatch opens a color picker with alpha, and a scrim's alphas have sliders. A
+change is saved to your theme file when it has rested for a moment, and every Midgard app
+follows. Only that key is written; your palette and comments stay. **Reset** removes what
+your file says, so that the value of the base theme applies again. Contrast warnings are
+shown at the colors that they are about, and never stop a save.
+
 A search field above the page list finds pages by title and by keyword. Everything works
 from the keyboard:
 
@@ -64,6 +74,8 @@ from the keyboard:
 | Up, Down, Home, End | Move in the page list |
 | Enter, Space | Open the page, or press the button, that has the focus |
 | Enter | In the name of a theme: save it |
+| Enter, Escape | In a color picker: keep the color, or go back to the one before |
+| Arrows, Page Up and Down, Home, End | In a color picker or a slider: change the value |
 | Left, Right | Change the mode or reduced motion, on the Appearance page |
 | Up, Down | Choose another value in the menu that has the focus |
 | Enter, or leaving the field | Save the text in a field |
@@ -90,7 +102,7 @@ display and reads and writes no settings. See
 Planned: page files in the repos of the apps, and more pages here, for the settings of every
 part of the desktop, such as:
 
-- appearance: editors for a theme's colors, type, shapes and motion
+- appearance: editors for a theme's type, shapes and motion
 - wallpaper: desktop, lock screen and greeter
 - panel
 - lock screen

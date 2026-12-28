@@ -24,6 +24,7 @@ use tempfile::TempDir;
 
 use super::*;
 
+mod colors;
 mod editor;
 
 /// Far longer than any step takes, so that only a step that never comes reaches it.
