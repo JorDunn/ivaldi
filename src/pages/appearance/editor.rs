@@ -11,36 +11,44 @@
 //! the rows for the name, and only for [`Target::Own`]: that is the one file that may be
 //! changed. [`values`] is what they share: the value that a control shows, when it is saved
 //! through [`Followed::change`], how it is reset, and where a failed save shows.
-//! [`colors`] is the first of them, and [`types`] the one for fonts and type sizes. What a
-//! row of either knows ([`Row`]), says about where its value comes from ([`origin`]) and
-//! marks a failed save with ([`FAILURE`]) is here too.
+//! [`colors`] is the first of them, [`types`] the one for fonts and type sizes, and
+//! [`shapes`] the one for corners, strokes and shadows. What their rows share is here too:
+//! what a row knows ([`Row`]) and says about where its value comes from ([`origin`]), a row
+//! with its Reset button ([`line`]) and its failed save ([`noted`]), a part that opens
+//! ([`opener`]), and a slider for a number ([`number_control`]) inside its [`Range`].
 //!
 //! iced knows the control with the focus by its place. So the section has its controls and
 //! texts in the same places in every state: see [`Editor::view`].
 
 mod colors;
+mod shapes;
 mod types;
 pub mod values;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use iced::keyboard::key::Named;
 use iced::widget::Id;
 use iced::widget::text::{LineHeight, Wrapping};
-use iced::widget::{Column, Space, column, container, text_input};
-use iced::{Element, Fill, Task};
-use ivaldi::store::{Choice, Event, Followed, From, Installed, Key, Source, Themes, Written};
+use iced::widget::{Column, Space, column, container, row, slider, text_input};
+use iced::{Center, Element, Fill, Task};
+use ivaldi::store::{
+    Choice, Error, Event, Followed, From, Installed, Key, Source, Themes, Written,
+};
 use midgard::convert::ui_font;
 use midgard::fonts::FontFamilies;
 use midgard::theme::{Mode, PADDINGS, Selection, TypeRole};
 use midgard::widget::text::TextTier;
-use midgard::widget::{self, text};
+use midgard::widget::{self, SettingsRow, text};
 use midgard::{Theme, style};
 use toml::Value;
 
 pub use self::colors::Section;
+pub use self::shapes::Part;
 use self::values::Values;
 use super::CHROME;
 use crate::focus::{focus_in, focusable, on_vanish, restore, reveal};
+use crate::notice;
 
 /// The id of the field for the name.
 const FIELD: &str = "theme-name";
@@ -63,6 +71,10 @@ pub struct Editor {
     open: BTreeSet<Section>,
     /// The type roles that are open.
     open_roles: HashSet<TypeRole>,
+    /// The corners, strokes and grounds that are open.
+    open_shapes: BTreeSet<Part>,
+    /// The shadows that were taken away, by theme and key, to be given back.
+    shadows: BTreeMap<(String, Key), Value>,
     /// The installed font families, once they were read.
     fonts: Option<FontFamilies>,
 }
@@ -85,6 +97,8 @@ pub enum Message {
     Toggle(Section),
     /// Open or close a type role.
     ToggleRole(TypeRole),
+    /// Open or close the corners, the strokes or the shadows of a ground.
+    ToggleShapes(Part),
     Fonts(FontFamilies),
     /// The user chose a value in the theme with the id `theme`.
     Set {
@@ -164,7 +178,223 @@ fn origin(written: &Written, key: &Key, mine: Option<bool>, has_default: bool) -
 
 /// What the row of `key` knows, whichever editor has it.
 fn row_of(written: &Written, key: &Key) -> Option<Row> {
-    colors::row_of(written, key).or_else(|| types::row_of(written, key))
+    colors::row_of(written, key)
+        .or_else(|| types::row_of(written, key))
+        .or_else(|| shapes::row_of(written, key))
+}
+
+/// The id of the part of the page with the row of `key`.
+fn row_id_of(key: &Key) -> String {
+    if shapes::is_shape(key) {
+        shapes::row_id(key)
+    } else if types::is_type(key) {
+        types::row_id(key)
+    } else {
+        colors::first_row_id(key)
+    }
+}
+
+/// The limits of a number, and what one press of an arrow key changes.
+#[derive(Clone, Copy)]
+struct Range {
+    min: f64,
+    max: f64,
+    step: f64,
+}
+
+/// A number as a theme file would have it: a whole one without a point.
+fn number(value: f64) -> Value {
+    // Takes off what the steps of a slider add in the last places.
+    let value = (value * 10_000.0).round() / 10_000.0;
+    if value.fract() == 0.0 {
+        Value::Integer(value as i64)
+    } else {
+        Value::Float(value)
+    }
+}
+
+fn as_number(value: &Value) -> Option<f64> {
+    value
+        .as_float()
+        .or_else(|| value.as_integer().map(|whole| whole as f64))
+}
+
+/// A number of the theme, without the places that widening from `f32` adds.
+fn exact(value: f32) -> Value {
+    number(value.to_string().parse().unwrap_or(f64::from(value)))
+}
+
+/// `value` as a number inside `range`. `None` for what is not a finite number.
+fn limited(Range { min, max, .. }: Range, value: &Value) -> Option<Value> {
+    let chosen = as_number(value).filter(|chosen| chosen.is_finite())?;
+    Some(number(chosen.clamp(min, max)))
+}
+
+/// A slider for a number, which is one stop of the Tab key, and the number beside it.
+fn number_control(
+    theme: &Theme,
+    Range { min, max, step }: Range,
+    now: Option<f64>,
+    unit: &'static str,
+    set: impl Fn(Value) -> Message + Clone + 'static,
+) -> Element<'static, Message> {
+    let now = now.unwrap_or(min);
+    // The slider counts in steps, so that it lands on round numbers.
+    let at = move |value: f64| (value / step).round() as i32;
+    let by_slider = set.clone();
+    let control = slider(at(min)..=at(max), at(now.clamp(min, max)), move |steps| {
+        by_slider(number(f64::from(steps) * step))
+    })
+    .width(Fill)
+    .style(style::slider::rest(theme, CHROME));
+    let control = widget::focus_stop(theme, CHROME, control, move |key| {
+        let next = match key {
+            Named::ArrowLeft | Named::ArrowDown => now - step,
+            Named::ArrowRight | Named::ArrowUp => now + step,
+            Named::PageDown => now - 10.0 * step,
+            Named::PageUp => now + 10.0 * step,
+            Named::Home => min,
+            Named::End => max,
+            _ => return None,
+        };
+        Some(set(number(next.clamp(min, max))))
+    });
+    let says = match number(now) {
+        Value::Integer(whole) => format!("{whole}{unit}"),
+        other => format!("{}{unit}", as_number(&other).unwrap_or_default()),
+    };
+    row![control, text::secondary(theme, CHROME, says)]
+        .spacing(theme.sizes.pill_gap)
+        .align_y(Center)
+        .into()
+}
+
+/// What the rows of an editor are drawn from.
+#[derive(Clone, Copy)]
+struct Shown<'a> {
+    theme: &'a Theme,
+    id: &'a str,
+    written: &'a Written,
+    values: &'a Values,
+    /// The failed save, and the key to show it at.
+    failure: Option<(&'a Error, &'a Key)>,
+}
+
+impl Shown<'_> {
+    /// What the control of `key` sends with the value that was chosen.
+    fn set(&self, key: &Key) -> impl Fn(Value) -> Message + Clone + use<> {
+        let (theme, key) = (self.id.to_owned(), key.clone());
+        move |value| Message::Set {
+            theme: theme.clone(),
+            key: key.clone(),
+            value,
+        }
+    }
+}
+
+/// A row with the name, the key and the source of a value, its control and its Reset.
+/// A control that `fills` takes the width that is left. The others keep their own, so in a
+/// narrow window Reset goes under them.
+fn line(
+    shown: Shown,
+    row: &Row,
+    name: &'static str,
+    control: Element<'static, Message>,
+    fills: bool,
+) -> Element<'static, Message> {
+    let theme = shown.theme;
+    let key = &row.key;
+    let written = shown.values.is_written(shown.id, key, row.in_file);
+    let reset = Message::Reset {
+        theme: shown.id.to_owned(),
+        key: key.clone(),
+    };
+    let press = widget::pill_button(
+        theme,
+        CHROME,
+        "Reset",
+        (written && row.resettable).then(|| reset.clone()),
+        false,
+    );
+    let mine = shown
+        .values
+        .is_written(shown.id, key, false)
+        .then_some(true);
+    let source = origin(shown.written, key, mine, true);
+    let controls = row![control, focusable(theme, CHROME, reset, press)]
+        .spacing(theme.sizes.pill_gap)
+        .align_y(Center);
+    let controls: Element<'static, Message> = if fills {
+        controls.into()
+    } else {
+        controls.wrap().into()
+    };
+    named(theme, name, format!("{key} · {source}"), controls)
+}
+
+/// A settings row of the window.
+fn named(
+    theme: &Theme,
+    name: &'static str,
+    help: String,
+    controls: Element<'static, Message>,
+) -> Element<'static, Message> {
+    widget::settings_row(
+        theme,
+        CHROME,
+        SettingsRow {
+            label: name.into(),
+            help: Some(help.into()),
+            ..SettingsRow::default()
+        },
+        controls,
+    )
+}
+
+/// The rows of `key` in the container with the id `id`, and under them a failed save of it.
+fn noted(
+    shown: Shown,
+    key: &Key,
+    id: String,
+    rows: Element<'static, Message>,
+) -> Element<'static, Message> {
+    let failure = shown.failure.filter(|(_, failed)| *failed == key);
+    let note = notice::failure(
+        shown.theme,
+        failure.map(|failure| failure.0),
+        Message::DismissFailure,
+    );
+    let note = match failure {
+        Some(_) => container(note).id(FAILURE).into(),
+        None => note,
+    };
+    container(column![rows, note]).id(id).into()
+}
+
+/// The heading of a part that opens and closes, and under it `rows` while it is open.
+fn opener(
+    theme: &Theme,
+    heading: String,
+    open: bool,
+    toggle: Message,
+    rows: impl FnOnce() -> Element<'static, Message>,
+) -> Element<'static, Message> {
+    let label = if open { "Hide" } else { "Show" };
+    let button = widget::pill_button(theme, CHROME, label, Some(toggle.clone()), false);
+    let heading = text::role(
+        theme,
+        CHROME,
+        TypeRole::BodyStrong,
+        TextTier::Primary,
+        heading,
+    )
+    .width(Fill)
+    .wrapping(Wrapping::WordOrGlyph);
+    let line = row![heading, focusable(theme, CHROME, toggle, button)]
+        .spacing(theme.sizes.pill_gap)
+        .align_y(Center);
+    let rows = if open { rows() } else { Space::new().into() };
+    column![line, rows].spacing(theme.sizes.pill_gap).into()
 }
 
 /// The chosen theme, if it can be used.
@@ -243,7 +473,8 @@ impl Editor {
         let written = written(themes, chosen)?;
         let key = self.values.failed(chosen, themes)?;
         let shown = colors::is_shown(written, &self.open, key)
-            || types::is_shown(written, &self.open_roles, key);
+            || types::is_shown(written, &self.open_roles, key)
+            || shapes::is_shown(written, &self.open_shapes, key);
         shown.then_some(key)
     }
 
@@ -312,12 +543,28 @@ impl Editor {
                     self.open_roles.insert(role);
                 }
             }
+            Message::ToggleShapes(part) => {
+                if !self.open_shapes.remove(&part) {
+                    self.open_shapes.insert(part);
+                }
+            }
             Message::Fonts(fonts) => self.fonts = Some(fonts),
             Message::Set { theme, key, value } => {
                 let row = written(themes, &theme).and_then(|w| row_of(w, &key));
                 // A number out of its limits is brought inside them, or dropped.
-                let value = types::limited(&key, value);
+                let value = match types::range(&key).or_else(|| shapes::range(&key)) {
+                    Some(range) => limited(range, &value),
+                    None => shapes::limited_shadow(&key, value),
+                };
                 if let (Some(row), Some(value)) = (row, value) {
+                    // A shadow that is taken away can be given back.
+                    if shapes::is_shadow(&key) && value.as_str() == Some("none") {
+                        let now = self.values.shown(&theme, &key).unwrap_or(&row.drawn);
+                        if now.is_table() {
+                            let at = (theme.clone(), key.clone());
+                            self.shadows.insert(at, now.clone());
+                        }
+                    }
                     let save = self.values.set(&theme, row.key, value, row.drawn, themes);
                     return save.map(Message::Values);
                 }
@@ -346,13 +593,7 @@ impl Editor {
                 // Only a row that is on the page can take the focus.
                 let at = chosen
                     .and_then(|chosen| self.failure_at(chosen, themes))
-                    .map(|key| {
-                        if types::is_type(key) {
-                            Id::from(types::row_id(key))
-                        } else {
-                            Id::from(colors::first_row_id(key))
-                        }
-                    });
+                    .map(|key| Id::from(row_id_of(key)));
                 themes.dismiss();
                 // The message is gone with the button that had the focus.
                 if let Some(at) = at {
@@ -422,7 +663,8 @@ impl Editor {
         }
     }
 
-    /// The name, and under it the colors and the type of a theme of the user's own.
+    /// The name, and under it the colors, the type and the shapes of a theme of the user's
+    /// own.
     pub fn view<'a>(
         &'a self,
         theme: &'a Theme,
@@ -432,27 +674,36 @@ impl Editor {
         let installed = themes.value().map(Vec::as_slice).unwrap_or_default();
         let written = written(themes, chosen);
         let failure = themes.error().zip(self.failure_at(chosen, themes));
-        let colors = written.map(|written| colors::View {
+        let shown = written.map(|written| Shown {
             theme,
             id: chosen,
             written,
+            values: &self.values,
+            failure,
+        });
+        let colors = shown.map(|shown| colors::View {
+            theme,
+            id: chosen,
+            written: shown.written,
             values: &self.values,
             open: &self.open,
             failure,
         });
-        let types = written.map(|written| types::View {
-            theme,
-            id: chosen,
-            written,
-            values: &self.values,
+        let types = shown.map(|shown| types::View {
+            shown,
             open: &self.open_roles,
             fonts: self.fonts.as_ref(),
-            failure,
+        });
+        let shapes = shown.map(|shown| shapes::View {
+            shown,
+            open: &self.open_shapes,
+            removed: &self.shadows,
         });
         let parts = column![
             container(self.name_part(theme, chosen, installed)).id(NAME),
             colors::all(colors, theme.sizes.island_gap),
             types::all(types),
+            shapes::all(shapes),
         ]
         .spacing(theme.sizes.island_gap);
         on_vanish(parts, Message::Lost)

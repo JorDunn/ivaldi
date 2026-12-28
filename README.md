@@ -82,6 +82,12 @@ size, weight, tracking and case. A size goes from 1 to 200, and the bar's not be
 Midgard's floor of 13; a line height goes from 0.5 to 3. Tracking is saved, but the apps do
 not draw it yet. These values are saved and reset as the colors are.
 
+Under **Corners, strokes and shadows**, it has every corner radius and stroke width, and for
+each ground the shadow and outline of popovers, overlays and windows. A shadow is **None**, or
+a color, offset and blur, and **Reset** takes back all of it. The focus ring and the border of
+the focused window stay at 2 or more. A shadow that your file writes under a table header of
+its own cannot be set to **None** there; the page shows why.
+
 A search field above the page list finds pages by title and by keyword. Everything works
 from the keyboard:
 
@@ -94,7 +100,7 @@ from the keyboard:
 | Enter, Escape | In a color picker: keep the color, or go back to the one before |
 | Arrows, Page Up and Down, Home, End | In a color picker or a slider: change the value |
 | Enter, then Up, Down, Enter | In a font picker: choose a font. Typing searches, Escape goes back |
-| Left, Right | Change the mode, reduced motion, or a role's family or case, on the Appearance page |
+| Left, Right | Change the mode, reduced motion, a role's family or case, or a shadow, on the Appearance page |
 | Up, Down | Choose another value in the menu that has the focus |
 | Up, Down, then Enter | The same in a menu of the Displays page. Escape goes back |
 | Enter, or leaving the field | Save the text in a field |
@@ -121,7 +127,7 @@ display and reads and writes no settings. See
 Planned: page files in the repos of the apps, and more pages here, for the settings of every
 part of the desktop, such as:
 
-- appearance: editors for a theme's shapes and motion
+- appearance: an editor for a theme's motion
 - wallpaper: desktop, lock screen and greeter
 - panel
 - lock screen

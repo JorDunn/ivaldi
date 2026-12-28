@@ -99,6 +99,12 @@ impl Page for Appearance {
             "type",
             "size",
             "weight",
+            "corner",
+            "radius",
+            "stroke",
+            "border",
+            "shadow",
+            "outline",
         ]
     }
 

@@ -75,18 +75,7 @@ impl Followed<Themes> {
         changes: Vec<(Key, Option<toml::Value>)>,
     ) -> Task<Event<Vec<Installed>>> {
         let value = self.value.clone();
-        self.queue(value, move |files| {
-            let edit = own_theme(files, &id)?;
-            let edit = changes
-                .into_iter()
-                .fold(edit, |edit, (key, value)| match value {
-                    Some(value) => edit.set(&key.to_string(), value),
-                    None => edit.remove(&key.to_string()),
-                });
-            edit.save()
-                .map(drop)
-                .map_err(|error| Error::Save(cause(error)))
-        })
+        self.queue(value, move |files| change(files, &id, &changes))
     }
 
     /// Gives the user's own theme `id` the name `name`. The page must return the task from
@@ -112,6 +101,65 @@ fn own_theme<'a>(files: &'a Files, id: &str) -> Result<ThemeEdit<'a>, Error> {
         return Err(Error::Save(cause(message)));
     }
     Ok(files.config.edit_theme(id))
+}
+
+/// A table that the file writes under a header of its own cannot be replaced or removed as
+/// one value, as a shadow can be in `[grounds.light.elevation.overlay.shadow]`. So when the
+/// library refuses the change, it is made again key by key in each table that the file has.
+fn change(files: &Files, id: &str, changes: &[(Key, Option<toml::Value>)]) -> Result<(), Error> {
+    let mut saved = edit_of(files, id, changes)?.save();
+    if matches!(saved, Err(ConfigError::Change { .. })) {
+        let by_key = by_key(files, id, changes);
+        if by_key != changes {
+            saved = edit_of(files, id, &by_key)?.save();
+        }
+    }
+    saved.map(drop).map_err(|error| Error::Save(cause(error)))
+}
+
+fn edit_of<'a>(
+    files: &'a Files,
+    id: &str,
+    changes: &[(Key, Option<toml::Value>)],
+) -> Result<ThemeEdit<'a>, Error> {
+    let edit = own_theme(files, id)?;
+    Ok(changes.iter().fold(edit, |edit, (key, value)| match value {
+        Some(value) => edit.set(&key.to_string(), value),
+        None => edit.remove(&key.to_string()),
+    }))
+}
+
+/// `changes`, with each one of a key that the user's file has a table for split into one of
+/// each of its keys.
+fn by_key(
+    files: &Files,
+    id: &str,
+    changes: &[(Key, Option<toml::Value>)],
+) -> Vec<(Key, Option<toml::Value>)> {
+    let path = Catalog::discover_in(&files.env)
+        .path(id)
+        .map(ToOwned::to_owned);
+    let text = path.and_then(|path| fs::read_to_string(path).ok());
+    let own: toml::Table = text.and_then(|text| text.parse().ok()).unwrap_or_default();
+    let table = |key: &Key| {
+        let mut names = key.names();
+        let first = own.get(names.next()?)?;
+        names
+            .try_fold(first, |value, name| value.as_table()?.get(name))?
+            .as_table()
+    };
+    let under = |key: &Key, name: &str| Key::new(key.names().chain([name]));
+    changes
+        .iter()
+        .flat_map(|(key, value)| match (table(key), value) {
+            (Some(_), Some(toml::Value::Table(new))) => new
+                .iter()
+                .map(|(name, value)| (under(key, name), Some(value.clone())))
+                .collect(),
+            (Some(old), None) => old.keys().map(|name| (under(key, name), None)).collect(),
+            _ => vec![(key.clone(), value.clone())],
+        })
+        .collect()
 }
 
 fn rename(files: &Files, id: &str, name: &str) -> Result<(), Error> {
