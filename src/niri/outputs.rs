@@ -167,18 +167,20 @@ fn exchange(socket: &Path, limit: Duration) -> io::Result<Vec<u8>> {
     connection.set_write_timeout(Some(limit))?;
     connection.connect(&SockAddr::unix(socket)?)?;
     let mut stream = UnixStream::from(OwnedFd::from(connection));
+    // What is left of the limit, which is for the whole exchange.
+    let left = || match end.saturating_duration_since(Instant::now()) {
+        Duration::ZERO => Err(io::Error::from(io::ErrorKind::TimedOut)),
+        left => Ok(Some(left)),
+    };
     let mut question = serde_json::to_vec(&Request::Outputs)?;
     question.push(b'\n');
+    stream.set_write_timeout(left()?)?;
     stream.write_all(&question)?;
     let mut answer = Vec::new();
     let mut part = [0; 16 * 1024];
-    // The limit is for the whole answer, also when it comes a byte at a time.
+    // Also when the answer comes a byte at a time.
     while !answer.ends_with(b"\n") {
-        let left = end.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        stream.set_read_timeout(Some(left))?;
+        stream.set_read_timeout(left()?)?;
         match stream.read(&mut part) {
             Ok(0) => return Err(io::Error::other("it closed the connection")),
             Ok(count) => answer.extend_from_slice(&part[..count]),
