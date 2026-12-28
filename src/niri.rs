@@ -44,6 +44,7 @@
 //! Only the KDL, the `include` lines and the number of the sections are checked. A setting
 //! that niri does not accept is not noticed here.
 
+pub mod key_names;
 pub mod outputs;
 #[cfg(test)]
 mod tests;

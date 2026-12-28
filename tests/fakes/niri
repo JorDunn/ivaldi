@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stands in for niri in src/niri/key_names/tests.rs: knows only `niri validate -c FILE`,
+# and refuses a config that has a key called Foo in it.
+[ "$#" = 3 ] && [ "$1 $2" = "validate -c" ] || exit 2
+case "$(cat "$3")" in
+    crash) exit 3 ;;
+    *'"Foo"'*) exit 1 ;;
+esac
