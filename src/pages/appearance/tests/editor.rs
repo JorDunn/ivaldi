@@ -4,7 +4,7 @@ use std::os::unix::fs::symlink;
 use std::process::Command;
 use std::{env, thread};
 
-use iced::advanced::widget::operation::{TextInput, focusable, text_input};
+use iced::advanced::widget::operation::{Focusable, TextInput, focusable, text_input};
 use ivaldi::store::Source;
 use midgard::theme::{Catalog, ResolveOptions};
 
@@ -691,6 +691,38 @@ impl Keyboard {
             let back = focusable::focus_previous::<()>();
             run(ui, renderer, Box::new(back));
         });
+    }
+
+    /// Which control has the focus: its place among the stops of the Tab key, from 0. A
+    /// test that asks whether the focus stayed compares this, and not where the control is:
+    /// the size of a control follows its text, and the fonts of the machine.
+    #[track_caller]
+    pub(super) fn stop(&mut self, open: &Open) -> usize {
+        #[derive(Default)]
+        struct Stop {
+            passed: usize,
+            found: Option<usize>,
+        }
+        impl Operation for Stop {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+
+            fn focusable(
+                &mut self,
+                _id: Option<&Id>,
+                _bounds: Rectangle,
+                state: &mut dyn Focusable,
+            ) {
+                if state.is_focused() {
+                    self.found = Some(self.passed);
+                }
+                self.passed += 1;
+            }
+        }
+        let mut stop = Stop::default();
+        self.with(open, |ui, renderer| ui.operate(renderer, &mut stop));
+        stop.found.expect("no control has the focus")
     }
 
     /// Where the control with the focus is.

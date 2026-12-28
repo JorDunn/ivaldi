@@ -654,7 +654,7 @@ fn a_picker_and_a_reset_work_from_the_keyboard_and_keep_the_focus() {
         let path = "grounds.light.surface.base";
         let mut keys = keyboard();
         tab_to(&mut keys, &open, path);
-        let picker = keys.focused(&open);
+        let picker = keys.stop(&open);
         // Open it, take some of the value away, and go back with Escape.
         keys.key(&mut open, Named::Enter);
         keys.key(&mut open, Named::ArrowDown);
@@ -663,24 +663,25 @@ fn a_picker_and_a_reset_work_from_the_keyboard_and_keep_the_focus() {
         saved(&mut open);
         assert_row(&open, path, &["#FFFFFF"]);
         assert_eq!(user_theme(&open, "mine"), OWN);
-        assert_eq!(keys.focused(&open), picker);
+        assert_eq!(keys.stop(&open), picker);
         // And again, to keep it.
         keys.key(&mut open, Named::Enter);
         keys.key(&mut open, Named::ArrowDown);
         keys.key(&mut open, Named::Enter);
-        assert_eq!(keys.focused(&open), picker);
+        assert_eq!(keys.stop(&open), picker);
         saved(&mut open);
         let file = user_theme(&open, "mine");
         assert!(file.contains("base = \"#fcfcfc\""), "{file}");
         // Reset is the next stop, and stays one when it has nothing left to do.
         keys.tab(&open, 1);
-        let reset = keys.focused(&open);
-        assert!(keys.in_row(&open, path) && reset != picker);
+        let reset = keys.stop(&open);
+        assert!(keys.in_row(&open, path));
+        assert_eq!(reset, picker + 1);
         keys.press(&mut open, Named::Enter);
         saved(&mut open);
         assert!(!user_theme(&open, "mine").contains("base"));
         assert_row(&open, path, &["#FFFFFF", "From Index"]);
-        assert!(keys.focused(&open).x >= reset.x - 1.0);
+        assert_eq!(keys.stop(&open), reset);
         keys.shift_tab(&open);
         assert!(keys.in_row(&open, path));
         keys.tab(&open, 1);
@@ -723,18 +724,18 @@ fn closing_a_failure_puts_the_focus_on_its_color() {
         let path = "grounds.light.surface.base";
         let mut keys = keyboard();
         tab_to(&mut keys, &open, path);
-        let picker = keys.focused(&open);
+        let picker = keys.stop(&open);
         keys.key(&mut open, Named::Enter);
         keys.key(&mut open, Named::ArrowDown);
         keys.key(&mut open, Named::Enter);
         saved(&mut open);
         assert!(open.page.themes.error().is_some());
-        assert_eq!(keys.focused(&open), picker, "the failure moved the focus");
+        assert_eq!(keys.stop(&open), picker, "the failure moved the focus");
         // Reset, and then the button that closes the message.
         keys.tab(&open, 2);
         keys.press(&mut open, Named::Enter);
         assert!(open.page.themes.error().is_none());
-        assert_eq!(keys.focused(&open), picker);
+        assert_eq!(keys.stop(&open), picker);
         keys.tab(&open, 1);
         assert!(keys.in_row(&open, path));
     });
@@ -747,17 +748,17 @@ fn a_section_is_opened_and_closed_from_the_keyboard() {
         let mut keys = keyboard();
         // The mode, the motion, three themes, the name and its button come before.
         keys.tab(&open, 8);
-        let button = keys.focused(&open);
+        let button = keys.stop(&open);
         keys.press(&mut open, Named::Enter);
         assert_row(&open, "grounds.light.surface.base", &["Background"]);
-        // As wide as its label is, which has changed.
-        assert_eq!(keys.focused(&open).y, button.y);
+        // Still on it, though its label and so its width have changed.
+        assert_eq!(keys.stop(&open), button);
         keys.tab(&open, 1);
         assert!(keys.in_row(&open, "grounds.light.surface.base"));
         keys.shift_tab(&open);
         keys.press(&mut open, Named::Space);
         assert_eq!(texts(&open, "theme-color:grounds.light.surface.base"), None);
-        assert_eq!(keys.focused(&open).y, button.y);
+        assert_eq!(keys.stop(&open), button);
     });
 }
 
@@ -840,7 +841,8 @@ fn a_row_fits_the_narrowest_window() {
         ground(&mut open, "light");
         let theme = Theme::classic(Mode::Dark);
         let width = SIZES.pane_min_width - SIZES.progress_girth - SIZES.gap_tight;
-        let size = Size::new(width, 40_000.0);
+        // Far taller than the page, however much the fonts of the machine make it wrap.
+        let size = Size::new(width, 200_000.0);
         for path in [
             "grounds.light.interaction.on_text_highlight",
             "grounds.light.scrim.lock_rest[1]",
