@@ -37,8 +37,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # it. Without `derive`: only the syntax tree is used.
 knuffel = { version = "3.2", default-features = false }
 # The crates of libmidgard are all on one tag. `tag` and `version` move together.
-libmidgard = { git = "https://github.com/MidgardDesktop/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0", features = ["live"] }
-midgard-config = { git = "https://github.com/MidgardDesktop/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0", features = ["watch", "write"] }
+libmidgard = { git = "https://github.com/MidgardDesktop/libmidgard", tag = "libmidgard-v2.7.0", version = "2.7.0", features = ["live"] }
+midgard-config = { git = "https://github.com/MidgardDesktop/libmidgard", tag = "libmidgard-v2.7.0", version = "2.7.0", features = ["watch", "write"] }
 # The types of niri's IPC, for the list of monitors. They follow niri's version and not
 # Rust's rules for versions, so its documentation asks for an exact one. The licence is
 # GPL-3.0-or-later, as in the other Midgard apps that use it: this source stays under its own

@@ -71,7 +71,7 @@ const LEVELS: [(&str, &str); 3] = [
 
 const SHADOWS: &[(bool, &str)] = &[(false, "None"), (true, "Shadow")];
 
-// The limits of what this editor writes. libmidgard 2.6.0 exports none of them, so they
+// The limits of what this editor writes. libmidgard 2.7.0 exports none of them, so they
 // are here until it does, and this repo has no other copy:
 //
 // - `RING_FLOOR` is its private `RING_MIN_PX`: it warns about a ring under it.

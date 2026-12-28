@@ -432,6 +432,10 @@ fn only_a_saved_change_of_the_mode_goes_to_the_color_scheme() {
     assert!(store.finish(LIMIT));
     save_choice(&mut page, |choice| choice.mode = Preference::Auto);
     assert!(store.finish(LIMIT));
+    // Under `auto`, a write would clear a preference that another program set.
+    save_choice(&mut page, |choice| "index".clone_into(&mut choice.theme));
+    save_choice(&mut page, |choice| choice.mode = Preference::Auto);
+    assert!(store.finish(LIMIT));
     let modes: Vec<_> = modes.try_iter().collect();
     assert_eq!(modes, [Preference::Fixed(Mode::Dark), Preference::Auto]);
 }
@@ -479,9 +483,8 @@ fn a_stuck_color_scheme_holds_up_no_save_and_gets_the_newest_mode() {
     assert!(saved.contains("theme = \"classic\""), "{saved}");
     drop(release);
     assert!(store.finish(LIMIT));
-    // Only the newest of the modes that waited. `auto` writes nothing, so it takes the
-    // place of none.
-    assert_eq!(modes.try_iter().collect::<Vec<_>>(), [dark]);
+    // Only the newest of the modes that waited, which is `auto`.
+    assert_eq!(modes.try_iter().collect::<Vec<_>>(), [Preference::Auto]);
 }
 
 fn ids(themes: &[Installed]) -> Vec<&str> {

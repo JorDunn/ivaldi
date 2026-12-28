@@ -63,7 +63,7 @@ static EASINGS: LazyLock<[Offer; 5]> = LazyLock::new(|| {
     })
 });
 
-// The limits of the sliders. libmidgard 2.6.0 exports none: a duration has none, and it
+// The limits of the sliders. libmidgard 2.7.0 exports none: a duration has none, and it
 // refuses a travel past its private `MAX_LENGTH` (1000) and a scale past its private
 // `MAX_SCALE` (10). These are narrower, so that a pointer can choose the usual values. A
 // value that the file has past them stays until the user changes that value.

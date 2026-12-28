@@ -59,16 +59,22 @@ pub fn scroll_into_view<M: Send + 'static>(page: &'static str) -> Task<M> {
 /// As [`scroll_into_view`], for the container with the id `note`, such as a message under a
 /// control. It scrolls no further than it must, so a control next to it stays in view.
 pub fn reveal<M: Send + 'static>(note: impl Into<Id>) -> Task<M> {
-    operate(Find {
-        page: PAGE.into(),
-        entering: false,
-        place: Place::default(),
-        view: None,
-        control: None,
-        note: Some(note.into()),
-        noted: None,
-    })
-    .discard()
+    let note = note.into();
+    let find = move || {
+        operate(Find {
+            page: PAGE.into(),
+            entering: false,
+            place: Place::default(),
+            view: None,
+            control: None,
+            note: Some(note.clone()),
+            noted: None,
+        })
+        .discard()
+    };
+    // Twice: libmidgard's `keep_focus_in_view` may scroll during the first pass, after
+    // that pass has read how far the page is scrolled.
+    find().chain(find())
 }
 
 /// Gives the focus to the first control in the container with the id `target`, and scrolls
