@@ -21,16 +21,24 @@ A choice is saved at once to `theme.toml`, and every Midgard app follows it. Lig
 is also set for GTK and Qt apps. The About and Appearance pages follow changes that you make
 outside the app, also edits of `theme.toml` and new theme files.
 
-The third page, **Wallpaper**, chooses the one image of the desktop and the lock screen,
-`path` in the `[wallpaper]` table of `config.toml`. It shows the image in force with a
-preview. **Choose image** opens the desktop's file picker and takes a JPEG, PNG or WebP
-image; a file that cannot be read as one is refused with the reason, and nothing changes.
-**Remove wallpaper** goes back to the plain background. The desktop, which
+The third page, **Wallpaper**, chooses the images in the `[wallpaper]` table of
+`config.toml`. The one image of the desktop and the lock screen is `path`. The page shows it
+with a preview. **Choose image** opens the desktop's file picker and takes a JPEG, PNG or
+WebP image; a file that cannot be read as one is refused with the reason, and nothing
+changes. **Remove wallpaper** goes back to the plain background. The desktop, which
 [vordr](https://github.com/MidgardDesktop/vordr) draws, changes at once when another file is
-chosen, and the lock screen at the next lock. The page says when `[lockscreen]` has a `wallpaper` of its own, which the
-lock screen then uses instead. The login screen is set separately, with
-`use_on_login_screen` and `login_screen_path` under `[wallpaper]`; the page leaves those
-keys alone.
+chosen, and the lock screen at the next lock. The page says when `[lockscreen]` has a
+`wallpaper` of its own, which the lock screen then uses instead.
+
+The same page sets the image of the login screen. A switch, `use_on_login_screen`, gives the
+login screen the wallpaper too; without a wallpaper it can only be turned off, and the page
+says that a wallpaper chosen while it is on also goes there. **Choose login image** sets an
+image of its own, `login_screen_path`, which the login screen uses even when the switch is
+off, and **Remove login image** clears it. A login image must be JPEG, PNG or WebP, at most
+16 MiB and at most 7680 pixels on each side; the page also says when the image in force for
+the login screen is outside these limits. The page only saves the settings: vordr makes a
+copy of the image outside your home folder, and anyone at the login screen can see it
+without a password.
 
 The fourth page, **Input**, sets up the keyboard (XKB layout, variant and options, Num Lock,
 repeat delay and rate), the touchpad and the mouse, in the `[input]` table of
@@ -167,7 +175,6 @@ display and reads and writes no settings. See
 Planned: page files in the repos of the apps, and more pages here, for the settings of every
 part of the desktop, such as:
 
-- the image of the login screen
 - panel
 - lock screen
 - session: idle, sleep and locking
