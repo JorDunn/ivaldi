@@ -5,7 +5,7 @@ use super::*;
 use crate::pages::appearance::editor::{self, Section, values};
 
 /// Room for every row of every section.
-const TALL: Size = Size::new(800.0, 40_000.0);
+pub(super) const TALL: Size = Size::new(800.0, 40_000.0);
 
 /// A theme of the user's own on Index, with a color of its own, a reference to its palette
 /// and a comment.
@@ -34,7 +34,7 @@ fn mine(dir: &Path) -> Open {
     own(&[("themes/mine.toml", OWN)], dir)
 }
 
-fn send(open: &mut Open, message: editor::Message) {
+pub(super) fn send(open: &mut Open, message: editor::Message) {
     open.update(Message::Editor(message));
 }
 
@@ -57,7 +57,7 @@ fn key(path: &str) -> ivaldi::store::Key {
 }
 
 /// As the control of the row would.
-fn choose_value(open: &mut Open, path: &str, value: impl Into<toml::Value>) {
+pub(super) fn choose_value(open: &mut Open, path: &str, value: impl Into<toml::Value>) {
     let message = editor::Message::Set {
         theme: "mine".to_owned(),
         key: key(path),
@@ -66,7 +66,7 @@ fn choose_value(open: &mut Open, path: &str, value: impl Into<toml::Value>) {
     send(open, message);
 }
 
-fn reset(open: &mut Open, path: &str) {
+pub(super) fn reset(open: &mut Open, path: &str) {
     let message = editor::Message::Reset {
         theme: "mine".to_owned(),
         key: key(path),
@@ -75,13 +75,13 @@ fn reset(open: &mut Open, path: &str) {
 }
 
 /// Waits until nothing waits to be saved and no save runs.
-fn saved(open: &mut Open) {
+pub(super) fn saved(open: &mut Open) {
     open.until("the values are saved", |page| !page.editor.busy());
 }
 
 /// Every text in the container with the id `target`, one to a line. `None` if the page has
 /// no such container.
-fn texts(open: &Open, target: &str) -> Option<String> {
+pub(super) fn texts(open: &Open, target: &str) -> Option<String> {
     struct Read {
         target: Id,
         entering: bool,

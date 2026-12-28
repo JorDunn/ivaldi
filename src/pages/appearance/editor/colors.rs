@@ -662,7 +662,12 @@ fn rows(
 }
 
 /// Where the color in force comes from, in words.
-fn origin(written: &Written, key: &Key, mine: Option<bool>, alpha: bool) -> String {
+pub(super) fn origin(
+    written: &Written,
+    key: &Key,
+    mine: Option<bool>,
+    has_default: bool,
+) -> String {
     let (from, value) = written.source(key);
     let palette = value
         .and_then(Value::as_str)
@@ -683,7 +688,7 @@ fn origin(written: &Written, key: &Key, mine: Option<bool>, alpha: bool) -> Stri
                 base: Some(base),
             },
         ) => format!("From the ground {ground} of {base}"),
-        (_, From::Derived) if alpha => "Midgard's own value".to_owned(),
+        (_, From::Derived) if has_default => "Midgard's own value".to_owned(),
         (_, From::Derived) => "Worked out from other colors".to_owned(),
     };
     from + palette.as_deref().unwrap_or_default()

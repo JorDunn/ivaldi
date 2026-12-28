@@ -11,21 +11,24 @@
 //! the rows for the name, and only for [`Target::Own`]: that is the one file that may be
 //! changed. [`values`] is what they share: the value that a control shows, when it is saved
 //! through [`Followed::change`], how it is reset, and where a failed save shows.
-//! [`colors`] is the first of them.
+//! [`colors`] is the first of them, and [`types`] the one for fonts and type sizes.
 //!
 //! iced knows the control with the focus by its place. So the section has its controls and
 //! texts in the same places in every state: see [`Editor::view`].
 
 mod colors;
+mod types;
 pub mod values;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
+use iced::widget::Id;
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{Column, Space, column, container, text_input};
 use iced::{Element, Fill, Task};
 use ivaldi::store::{Choice, Event, Followed, Installed, Key, Source, Themes, Written};
 use midgard::convert::ui_font;
+use midgard::fonts::FontFamilies;
 use midgard::theme::{Mode, PADDINGS, Selection, TypeRole};
 use midgard::widget::text::TextTier;
 use midgard::widget::{self, text};
@@ -53,6 +56,10 @@ pub struct Editor {
     values: Values,
     /// The sections of colors that are open.
     open: BTreeSet<Section>,
+    /// The type roles that are open.
+    open_roles: HashSet<TypeRole>,
+    /// The installed font families, once they were read.
+    fonts: Option<FontFamilies>,
 }
 
 struct Made {
@@ -71,6 +78,9 @@ pub enum Message {
     Renamed(Event<Vec<Installed>>),
     /// Open or close a section of colors.
     Toggle(Section),
+    /// Open or close a type role.
+    ToggleRole(TypeRole),
+    Fonts(FontFamilies),
     /// The user chose a value in the theme with the id `theme`.
     Set {
         theme: String,
@@ -108,6 +118,11 @@ fn written<'a>(themes: &'a Followed<Themes>, id: &str) -> Option<&'a Written> {
     installed.written.as_deref()
 }
 
+/// What the row of `key` knows, whichever editor has it.
+fn row_of(written: &Written, key: &Key) -> Option<colors::Row> {
+    colors::row_of(written, key).or_else(|| types::row_of(written, key))
+}
+
 /// The chosen theme, if it can be used.
 fn target<'a>(themes: &'a [Installed], chosen: &str) -> Option<Target<'a>> {
     let installed = themes.iter().find(|theme| theme.id == chosen)?;
@@ -140,6 +155,14 @@ impl Target<'_> {
 }
 
 impl Editor {
+    /// The page is opened: the fonts are read, once.
+    pub fn opened(&self) -> Task<Message> {
+        match self.fonts {
+            Some(_) => Task::none(),
+            None => FontFamilies::installed().map(Message::Fonts),
+        }
+    }
+
     /// Whether a save that the section asked for still runs.
     pub fn saving(&self) -> bool {
         self.saving.is_some()
@@ -175,7 +198,9 @@ impl Editor {
     pub fn failure_at<'a>(&'a self, chosen: &str, themes: &Followed<Themes>) -> Option<&'a Key> {
         let written = written(themes, chosen)?;
         let key = self.values.failed(chosen, themes)?;
-        colors::is_shown(written, &self.open, key).then_some(key)
+        let shown = colors::is_shown(written, &self.open, key)
+            || types::is_shown(written, &self.open_roles, key);
+        shown.then_some(key)
     }
 
     /// Forgets what was typed once it says what the file says, so that the field follows
@@ -238,15 +263,23 @@ impl Editor {
                     self.open.insert(section);
                 }
             }
+            Message::ToggleRole(role) => {
+                if !self.open_roles.remove(&role) {
+                    self.open_roles.insert(role);
+                }
+            }
+            Message::Fonts(fonts) => self.fonts = Some(fonts),
             Message::Set { theme, key, value } => {
-                let row = written(themes, &theme).and_then(|w| colors::row_of(w, &key));
-                if let Some(row) = row {
+                let row = written(themes, &theme).and_then(|w| row_of(w, &key));
+                // A number out of its limits is brought inside them, or dropped.
+                let value = types::limited(&key, value);
+                if let (Some(row), Some(value)) = (row, value) {
                     let save = self.values.set(&theme, row.key, value, row.drawn, themes);
                     return save.map(Message::Values);
                 }
             }
             Message::Reset { theme, key } => {
-                let row = written(themes, &theme).and_then(|w| colors::row_of(w, &key));
+                let row = written(themes, &theme).and_then(|w| row_of(w, &key));
                 if let Some(row) = row {
                     let in_file = row.in_file;
                     // Enter on a button with nothing to do sends nothing to be done.
@@ -268,7 +301,13 @@ impl Editor {
                 let chosen = selection.value().map(|chosen| chosen.theme.as_str());
                 let at = chosen
                     .and_then(|chosen| self.values.failed(chosen, themes))
-                    .map(colors::first_row_id);
+                    .map(|key| {
+                        if types::is_type(key) {
+                            Id::from(types::row_id(key))
+                        } else {
+                            Id::from(colors::first_row_id(key))
+                        }
+                    });
                 themes.dismiss();
                 // The message is gone with the button that had the focus.
                 if let Some(at) = at {
@@ -338,7 +377,7 @@ impl Editor {
         }
     }
 
-    /// The name, and under it the colors of a theme of the user's own.
+    /// The name, and under it the colors and the type of a theme of the user's own.
     pub fn view<'a>(
         &'a self,
         theme: &'a Theme,
@@ -356,9 +395,19 @@ impl Editor {
             open: &self.open,
             failure,
         });
+        let types = written.map(|written| types::View {
+            theme,
+            id: chosen,
+            written,
+            values: &self.values,
+            open: &self.open_roles,
+            fonts: self.fonts.as_ref(),
+            failure,
+        });
         let parts = column![
             container(self.name_part(theme, chosen, installed)).id(NAME),
             colors::all(colors, theme.sizes.island_gap),
+            types::all(types),
         ]
         .spacing(theme.sizes.island_gap);
         on_vanish(parts, Message::Lost)
