@@ -8,7 +8,7 @@ use std::fs;
 
 use midgard::theme::{
     CLASSIC_TOML, Catalog, Ground, INDEX_TOML, Mode, ResolveOptions, Terminal, Theme, ThemeFile,
-    Unit, Warning, rules,
+    Typography, Unit, Warning, rules, schema::Case,
 };
 
 /// The whole key of a value in a theme file, one name after the other. Shown, and given to
@@ -92,6 +92,9 @@ pub struct Written {
     grounds: BTreeMap<String, Option<Ground>>,
     terminals: BTreeMap<String, Option<Terminal>>,
     warnings: Vec<Warning>,
+    /// The fonts, type roles and label case that the apps draw, the same in both modes.
+    typography: Typography,
+    label_case: Case,
 }
 
 impl Written {
@@ -146,6 +149,7 @@ impl Written {
                 }
             )
         };
+        let (typography, label_case) = (themes[0].typography.clone(), themes[0].motifs.label_case);
         let warnings = themes.into_iter().flat_map(rules::check);
         Some(Self {
             own,
@@ -153,6 +157,8 @@ impl Written {
             grounds,
             terminals,
             warnings: warnings.filter(about_color).collect(),
+            typography,
+            label_case,
             file,
         })
     }
@@ -160,6 +166,16 @@ impl Written {
     /// The theme with everything that it is built on put together.
     pub fn file(&self) -> &ThemeFile {
         &self.file
+    }
+
+    /// The fonts and type roles that the apps draw.
+    pub fn typography(&self) -> &Typography {
+        &self.typography
+    }
+
+    /// The case that the apps draw section labels in.
+    pub fn label_case(&self) -> Case {
+        self.label_case
     }
 
     pub fn ground(&self, name: &str) -> Option<&Ground> {

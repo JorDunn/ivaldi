@@ -11,25 +11,31 @@
 //! the rows for the name, and only for [`Target::Own`]: that is the one file that may be
 //! changed. [`values`] is what they share: the value that a control shows, when it is saved
 //! through [`Followed::change`], how it is reset, and where a failed save shows.
-//! [`colors`] is the first of them.
+//! [`colors`] is the first of them, and [`types`] the one for fonts and type sizes. What a
+//! row of either knows ([`Row`]), says about where its value comes from ([`origin`]) and
+//! marks a failed save with ([`FAILURE`]) is here too.
 //!
 //! iced knows the control with the focus by its place. So the section has its controls and
 //! texts in the same places in every state: see [`Editor::view`].
 
 mod colors;
+mod types;
 pub mod values;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
+use iced::widget::Id;
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{Column, Space, column, container, text_input};
 use iced::{Element, Fill, Task};
-use ivaldi::store::{Choice, Event, Followed, Installed, Key, Source, Themes, Written};
+use ivaldi::store::{Choice, Event, Followed, From, Installed, Key, Source, Themes, Written};
 use midgard::convert::ui_font;
+use midgard::fonts::FontFamilies;
 use midgard::theme::{Mode, PADDINGS, Selection, TypeRole};
 use midgard::widget::text::TextTier;
 use midgard::widget::{self, text};
 use midgard::{Theme, style};
+use toml::Value;
 
 pub use self::colors::Section;
 use self::values::Values;
@@ -40,6 +46,8 @@ use crate::focus::{focus_in, focusable, on_vanish, restore, reveal};
 const FIELD: &str = "theme-name";
 /// The id of the part of the section with the name.
 const NAME: &str = "theme-name-part";
+/// The id of the message about a failed save.
+const FAILURE: &str = "theme-value-failure";
 
 #[derive(Default)]
 pub struct Editor {
@@ -53,6 +61,10 @@ pub struct Editor {
     values: Values,
     /// The sections of colors that are open.
     open: BTreeSet<Section>,
+    /// The type roles that are open.
+    open_roles: HashSet<TypeRole>,
+    /// The installed font families, once they were read.
+    fonts: Option<FontFamilies>,
 }
 
 struct Made {
@@ -71,11 +83,14 @@ pub enum Message {
     Renamed(Event<Vec<Installed>>),
     /// Open or close a section of colors.
     Toggle(Section),
+    /// Open or close a type role.
+    ToggleRole(TypeRole),
+    Fonts(FontFamilies),
     /// The user chose a value in the theme with the id `theme`.
     Set {
         theme: String,
         key: Key,
-        value: toml::Value,
+        value: Value,
     },
     /// Take the value out of the user's file.
     Reset {
@@ -106,6 +121,50 @@ enum Target<'a> {
 fn written<'a>(themes: &'a Followed<Themes>, id: &str) -> Option<&'a Written> {
     let installed = themes.value()?.iter().find(|theme| theme.id == id)?;
     installed.written.as_deref()
+}
+
+/// What a row needs to know about its value.
+struct Row {
+    key: Key,
+    /// Whether the user's file writes the key.
+    in_file: bool,
+    /// What the apps draw.
+    drawn: Value,
+    /// Whether the theme still loads without what the user's file writes for the key.
+    resettable: bool,
+}
+
+/// Where the value in force comes from, in words.
+fn origin(written: &Written, key: &Key, mine: Option<bool>, has_default: bool) -> String {
+    let (from, value) = written.source(key);
+    let palette = value
+        .and_then(Value::as_str)
+        .filter(|value| value.starts_with('@'))
+        .map(|name| format!(", the palette color {name}"));
+    let from = match (mine, from) {
+        // What waits to be saved.
+        (Some(true), _) => return "Set in your theme".to_owned(),
+        (_, From::Own) => "Set in your theme".to_owned(),
+        (_, From::Base(base)) => format!("From {base}"),
+        (_, From::Ground { ground, base: None }) => {
+            format!("From the ground {ground} in your theme")
+        }
+        (
+            _,
+            From::Ground {
+                ground,
+                base: Some(base),
+            },
+        ) => format!("From the ground {ground} of {base}"),
+        (_, From::Derived) if has_default => "Midgard's own value".to_owned(),
+        (_, From::Derived) => "Worked out from other colors".to_owned(),
+    };
+    from + palette.as_deref().unwrap_or_default()
+}
+
+/// What the row of `key` knows, whichever editor has it.
+fn row_of(written: &Written, key: &Key) -> Option<Row> {
+    colors::row_of(written, key).or_else(|| types::row_of(written, key))
 }
 
 /// The chosen theme, if it can be used.
@@ -140,6 +199,14 @@ impl Target<'_> {
 }
 
 impl Editor {
+    /// The page is opened: the fonts are read, once.
+    pub fn opened(&self) -> Task<Message> {
+        match self.fonts {
+            Some(_) => Task::none(),
+            None => FontFamilies::installed().map(Message::Fonts),
+        }
+    }
+
     /// Whether a save that the section asked for still runs.
     pub fn saving(&self) -> bool {
         self.saving.is_some()
@@ -175,7 +242,9 @@ impl Editor {
     pub fn failure_at<'a>(&'a self, chosen: &str, themes: &Followed<Themes>) -> Option<&'a Key> {
         let written = written(themes, chosen)?;
         let key = self.values.failed(chosen, themes)?;
-        colors::is_shown(written, &self.open, key).then_some(key)
+        let shown = colors::is_shown(written, &self.open, key)
+            || types::is_shown(written, &self.open_roles, key);
+        shown.then_some(key)
     }
 
     /// Forgets what was typed once it says what the file says, so that the field follows
@@ -238,15 +307,23 @@ impl Editor {
                     self.open.insert(section);
                 }
             }
+            Message::ToggleRole(role) => {
+                if !self.open_roles.remove(&role) {
+                    self.open_roles.insert(role);
+                }
+            }
+            Message::Fonts(fonts) => self.fonts = Some(fonts),
             Message::Set { theme, key, value } => {
-                let row = written(themes, &theme).and_then(|w| colors::row_of(w, &key));
-                if let Some(row) = row {
+                let row = written(themes, &theme).and_then(|w| row_of(w, &key));
+                // A number out of its limits is brought inside them, or dropped.
+                let value = types::limited(&key, value);
+                if let (Some(row), Some(value)) = (row, value) {
                     let save = self.values.set(&theme, row.key, value, row.drawn, themes);
                     return save.map(Message::Values);
                 }
             }
             Message::Reset { theme, key } => {
-                let row = written(themes, &theme).and_then(|w| colors::row_of(w, &key));
+                let row = written(themes, &theme).and_then(|w| row_of(w, &key));
                 if let Some(row) = row {
                     let in_file = row.in_file;
                     // Enter on a button with nothing to do sends nothing to be done.
@@ -260,15 +337,22 @@ impl Editor {
                 let saved = matches!(message, values::Message::Saved(..));
                 let task = self.values.update(message, themes).map(Message::Values);
                 if saved && themes.error().is_some() {
-                    return Task::batch([task, reveal(colors::FAILURE)]);
+                    return Task::batch([task, reveal(FAILURE)]);
                 }
                 return task;
             }
             Message::DismissFailure => {
                 let chosen = selection.value().map(|chosen| chosen.theme.as_str());
+                // Only a row that is on the page can take the focus.
                 let at = chosen
-                    .and_then(|chosen| self.values.failed(chosen, themes))
-                    .map(colors::first_row_id);
+                    .and_then(|chosen| self.failure_at(chosen, themes))
+                    .map(|key| {
+                        if types::is_type(key) {
+                            Id::from(types::row_id(key))
+                        } else {
+                            Id::from(colors::first_row_id(key))
+                        }
+                    });
                 themes.dismiss();
                 // The message is gone with the button that had the focus.
                 if let Some(at) = at {
@@ -338,7 +422,7 @@ impl Editor {
         }
     }
 
-    /// The name, and under it the colors of a theme of the user's own.
+    /// The name, and under it the colors and the type of a theme of the user's own.
     pub fn view<'a>(
         &'a self,
         theme: &'a Theme,
@@ -356,9 +440,19 @@ impl Editor {
             open: &self.open,
             failure,
         });
+        let types = written.map(|written| types::View {
+            theme,
+            id: chosen,
+            written,
+            values: &self.values,
+            open: &self.open_roles,
+            fonts: self.fonts.as_ref(),
+            failure,
+        });
         let parts = column![
             container(self.name_part(theme, chosen, installed)).id(NAME),
             colors::all(colors, theme.sizes.island_gap),
+            types::all(types),
         ]
         .spacing(theme.sizes.island_gap);
         on_vanish(parts, Message::Lost)
