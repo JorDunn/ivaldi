@@ -4,7 +4,8 @@ A page file describes one app's settings. The app ships the file, and `ivaldi`, 
 Midgard settings app, draws a page from it. A new setting then needs a change in the app's
 page file only, not in `ivaldi`.
 
-This document is the contract between the two, for **schema 1** of the format. The
+This document is the contract between the two, for **schemas 1 and 2** of the format.
+Schema 2 is schema 1 plus the key [`step-start`](#integer-and-decimal). The
 [README](../README.md) says which parts of `ivaldi` exist so far.
 
 - [A small example](#a-small-example)
@@ -63,7 +64,7 @@ the first `[[section]]`:
 
 | Key | Type | Required | Meaning |
 |---|---|---|---|
-| `schema` | integer | yes | The version of this format: `1` |
+| `schema` | integer | yes | The [version of this format](#versions-and-unknown-keys): `1` or `2` |
 | `title` | text | yes | The page's name, in the page list and at the top of the page |
 | `table` | string | yes | The app's table in `config.toml`, such as `"panel"` |
 | `help` | text | no | A short introduction, shown under the title |
@@ -141,6 +142,12 @@ A `default` that is a string must not contain a line break or another control ch
 
 `unset-label` together with `default` is an error.
 
+**A number without a `default`** has no number to step from, so its + and - buttons count
+from 0. Where 0 is far from what the app does while the key is unset, such as a height that
+comes from the theme, give [`step-start`](#integer-and-decimal) (schema 2) a number near
+it. It is not a default: the control still shows as unset, and nothing is saved until the
+user changes it. It is a fixed number, so it does not follow the theme.
+
 The user can return every control to unset. `ivaldi` then removes the key from
 `config.toml`. It never writes `default` there on its own.
 
@@ -214,13 +221,17 @@ choices = [
 | `min` | number | no | The lowest value allowed |
 | `max` | number | no | The highest value allowed |
 | `step` | number | no | How much one press changes the value: `1` for `integer` and `0.1` for `decimal` if left out |
+| `step-start` | number | no | **Schema 2.** Where the steps of an unset number start: the first press goes one `step` up or down from it |
 | `unit` | text | no | Shown after the number, such as `"px"` |
 
-- For `integer`, all three numbers are integers. For `decimal`, each may be an integer or a
-  float. `inf` and `nan` are not allowed.
+- For `integer`, `min`, `max`, `step` and `step-start` are integers. For `decimal`, each may
+  be an integer or a float. `inf` and `nan` are not allowed.
 - `min` and `max` are themselves allowed values. `min` must be lower than `max`, and `step`
   must be above 0.
-- `default` must be inside the range.
+- `default` and `step-start` must be inside the range.
+- `step-start` together with `default` is an error. It also counts in place of a value in
+  the file that is not a number of the control's type, such as text, or a fraction for an
+  `integer`.
 - `step` does not limit the value: the user can type a value between two steps.
 - Leave out `min` or `max` only if the app has no such limit.
 
@@ -317,12 +328,19 @@ titles.
 `schema` is one whole number. It goes up with every change to the format that an older
 `ivaldi` could not read, which includes a new key or a new control type.
 
+| `schema` | What it has |
+|---|---|
+| `1` | Everything in this document that is not marked as newer |
+| `2` | Schema 1, and `step-start` for `integer` and `decimal` |
+
+Older versions of `ivaldi`, which read only schema 1, do not load a schema 2 page at all.
+
 | The file has | What happens |
 |---|---|
 | A `schema` that this `ivaldi` knows | The file is read by the rules of that schema. A new `ivaldi` still reads every older one |
 | A newer `schema` | The file is not loaded. The message names both versions, and nothing else in the file is checked |
 | No `schema`, or one that is not an integer of 1 or more | The file is invalid |
-| An unknown key, in any table | The file is invalid. The known schemas have no such key, so it is a mistake |
+| An unknown key, in any table | The file is invalid. Its schema has no such key, so it is a mistake. `step-start` is such a key in schema 1 |
 
 An invalid file is not loaded, not even in part, and the other pages still work. `ivaldi`
 reports the reason on stderr, and on a page **Page files** at the end of the page list.
@@ -504,4 +522,5 @@ max-chars = 40
   `help` instead.
 - Translated text.
 
-Leave such a setting out of the page. The user can still set it in `config.toml` by hand.
+Schema 2 cannot express these either. Leave such a setting out of the page. The user can
+still set it in `config.toml` by hand.

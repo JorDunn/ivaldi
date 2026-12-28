@@ -3,8 +3,8 @@
 use toml::Spanned;
 use toml::de::{DeInteger, DeTable, DeValue};
 
-use super::Problem;
 use super::text::is_text;
+use super::{Problem, SCHEMA};
 
 /// A value of the file, with where it is.
 pub(super) type Value<'a> = Spanned<DeValue<'a>>;
@@ -15,6 +15,8 @@ pub(super) struct Report<'a> {
     /// Where each line break is, in order. A look-up here does not read the file again.
     newlines: Vec<usize>,
     problems: Vec<Problem>,
+    /// The schema whose rules the file is read by.
+    pub(super) schema: i64,
 }
 
 impl<'a> Report<'a> {
@@ -23,6 +25,7 @@ impl<'a> Report<'a> {
             source,
             newlines: source.match_indices('\n').map(|(at, _)| at).collect(),
             problems: Vec::new(),
+            schema: SCHEMA,
         }
     }
 

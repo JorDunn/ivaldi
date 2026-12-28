@@ -12,7 +12,7 @@ mod value;
 pub use value::{Reading, set, shown};
 
 /// The newest version of the page format that this program reads.
-pub const SCHEMA: i64 = 1;
+pub const SCHEMA: i64 = 2;
 
 /// The largest page file, in bytes. It keeps a file from freezing the window that draws it,
 /// and is far above what a page with a hundred settings needs.
@@ -73,6 +73,8 @@ pub enum Kind {
         min: Option<i64>,
         max: Option<i64>,
         step: i64,
+        /// Where a step starts while there is no number. Never beside `default`.
+        step_start: Option<i64>,
         unit: Option<String>,
     },
     Decimal {
@@ -80,6 +82,8 @@ pub enum Kind {
         min: Option<f64>,
         max: Option<f64>,
         step: f64,
+        /// Where a step starts while there is no number. Never beside `default`.
+        step_start: Option<f64>,
         unit: Option<String>,
     },
     Text {

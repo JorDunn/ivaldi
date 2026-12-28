@@ -67,7 +67,8 @@ impl Control {
     /// The number one step above or below what `reading` shows. `None` when there is no
     /// such number, or the control has none.
     ///
-    /// Without a number to start from, it starts at 0. The result is always in the range.
+    /// Without a number to start from, it starts at `step_start`, or else at 0. The result
+    /// is always in the range.
     pub fn stepped(&self, reading: &Reading, up: bool) -> Option<Value> {
         let now = match reading {
             Reading::Unset => None,
@@ -79,10 +80,11 @@ impl Control {
                 min,
                 max,
                 step,
+                step_start,
                 ..
             } => {
                 let now = now.and_then(Value::as_integer).or(default);
-                let from = now.unwrap_or_default();
+                let from = now.or(step_start).unwrap_or_default();
                 let next = if up {
                     from.saturating_add(step)
                 } else {
@@ -97,10 +99,11 @@ impl Control {
                 min,
                 max,
                 step,
+                step_start,
                 ..
             } => {
                 let now = now.and_then(number).or(default);
-                let from = now.unwrap_or_default();
+                let from = now.or(step_start).unwrap_or_default();
                 let next = if up { from + step } else { from - step };
                 // 0.1 and 0.2 make 0.30000000000000004, which no user wants in the file.
                 let digits = digits(from).max(digits(step));

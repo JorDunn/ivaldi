@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn a_first_file_that_does_not_load_is_reported_and_the_later_one_is_not_used() {
-        let newer = page("Newer").replace("schema = 1", "schema = 2");
+        let newer = page("Newer").replace("schema = 1", "schema = 3");
         let (_temp, dirs) = folders(&[
             ("0/broken.toml", "schema = [\n"),
             ("1/broken.toml", &page("Works")),
@@ -189,7 +189,7 @@ mod tests {
         assert_eq!((first, second), ("broken.toml", "newer.toml"));
         assert!(toml.contains("not valid TOML"), "{toml}");
         assert!(
-            schema.contains('2') && schema.contains("up to 1"),
+            schema.contains('3') && schema.contains("up to 2"),
             "{schema}"
         );
     }

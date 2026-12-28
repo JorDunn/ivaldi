@@ -57,8 +57,8 @@ fn key_name(written: &str) -> Option<String> {
     Some(shown_key(key.get_ref()))
 }
 
-/// Checks `schema`. Gives `false` for a newer one, when nothing else in the file may be
-/// checked.
+/// Checks `schema`, and notes it in `report`. Gives `false` for a newer one, when nothing
+/// else in the file may be checked. A file without a usable one is read as the newest.
 fn check_schema(report: &mut Report, top: &Table) -> bool {
     let Some(value) = top.get("schema") else {
         top.missing(report, "schema");
@@ -68,7 +68,10 @@ fn check_schema(report: &mut Report, top: &Table) -> bool {
     let newer = match value.get_ref() {
         DeValue::Integer(number) => match integer(number) {
             Some(number) if number > SCHEMA => Some(number.to_string()),
-            Some(number) if (1..=SCHEMA).contains(&number) => return true,
+            Some(number) if (1..=SCHEMA).contains(&number) => {
+                report.schema = number;
+                return true;
+            }
             // Too large for 64 bits, and so newer too.
             None if !number.as_str().starts_with('-') => Some(number.as_str().to_owned()),
             _ => None,
