@@ -73,7 +73,8 @@ struct Trial {
     // First, so that a save that `Drop` asks for has its folder.
     page: Displays,
     store: Store,
-    /// How much later it is than the real time.
+    /// How much time has gone by. Only this moves the page's clock, so the real time that a
+    /// step takes on a busy machine does not count.
     later: Arc<Mutex<Duration>>,
     dir: TempDir,
 }
@@ -92,7 +93,8 @@ impl Trial {
         let places = Places::in_dir(dir.path());
         let later = Arc::new(Mutex::new(Duration::ZERO));
         let shift = later.clone();
-        let clock = Clock::new(move || Instant::now() + *shift.lock().unwrap());
+        let start = Instant::now();
+        let clock = Clock::new(move || start + *shift.lock().unwrap());
         let mut trial = Self {
             page: Displays::with_clock(&store, &places, clock),
             store,
