@@ -267,6 +267,8 @@ list is saved as `[]`, which is not the same as unset.
   missing file or table is created.
 - **An empty field means unset.** Emptying a text, path, number or custom value removes the
   key. `ivaldi` never saves an empty string.
+- **A typed value of a `custom` choice stays in the menu** while the page is open, so that
+  choosing another value does not lose it.
 - **A value that does not fit is not repaired.** It may have the wrong type, be out of
   range, or not be in `choices`. `ivaldi` shows that it does not fit, and leaves it in the
   file until the user changes that control. Typed text that does not fit is not saved: it

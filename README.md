@@ -9,7 +9,7 @@ changing how the whole desktop looks and behaves.
 
 ## Status
 
-The settings window has five pages of its own so far:
+The settings window has six pages of its own so far:
 
 - **About**, the page that it opens with, shows the version, the current theme, and the
   choice of mode and reduced motion.
@@ -39,7 +39,15 @@ monitor take the place of the whole `output` block that your niri config has for
 page says so before the first change. The page only asks niri which monitors there are; it
 never changes one itself.
 
-The fifth page, **niri**, shows whether your niri config includes the two files that
+The fifth page, **Layout**, sets the gaps around windows, when niri centers the focused
+column, the width of a new window and the preset column widths, in the `[layout]` table of
+`config.toml`. A width is a part of the screen or a fixed number of pixels, and a new window
+can also choose its own. A setting that you did not set is not written. An empty list of
+preset widths gives niri's own three. The page names the settings of your niri config that
+win over it: a `layout` block of a monitor or of a named workspace, a window rule that sets
+a column width, and a `layout` setting after the line that includes `midgard.kdl`.
+
+The sixth page, **niri**, shows whether your niri config includes the two files that
 Midgard owns: `midgard-outputs.kdl` for the monitors and `midgard.kdl` for everything else.
 niri follows Midgard's settings only then. Where a line is missing or in the wrong place,
 the page says so, names what is on the wrong side of it and shows the line to add, with a
@@ -95,7 +103,7 @@ from the keyboard:
 | Arrows, Page Up and Down, Home, End | In a color picker or a slider: change the value |
 | Enter, then Up, Down, Enter | In a font picker: choose a font. Typing searches, Escape goes back |
 | Left, Right | Change the mode, reduced motion, or a role's family or case, on the Appearance page |
-| Up, Down | Choose another value in the menu that has the focus |
+| Up, Down | Choose another value in the menu that has the focus. A typed value stays in it |
 | Up, Down, then Enter | The same in a menu of the Displays page. Escape goes back |
 | Enter, or leaving the field | Save the text in a field |
 | Ctrl+F | Go to the search field and select its text |
