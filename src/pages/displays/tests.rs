@@ -570,6 +570,355 @@ fn an_unset_key_comes_back_however_it_was_written() {
     }
 }
 
+/// Two settings of a monitor, in each way that they can be written.
+const PAIRS: [&str; 6] = [
+    "[displays.eDP-1]\nscale = 1.5\ntransform = \"90\"\n",
+    "[displays]\neDP-1 = { scale = 1.5, transform = \"90\" }\n",
+    "[displays]\neDP-1.scale = 1.5\neDP-1.transform = \"90\"\n",
+    "displays.eDP-1.scale = 1.5\ndisplays.eDP-1.transform = \"90\"\n",
+    "displays = { eDP-1 = { scale = 1.5, transform = \"90\" } }\n",
+    "displays = { eDP-1.scale = 1.5, eDP-1.transform = \"90\" }\n",
+];
+
+#[test]
+fn two_unset_keys_of_a_monitor_come_back_whatever_ends_the_countdown() {
+    let ends: [fn(&mut Trial); 4] = [
+        |trial| trial.wait(LIMIT),
+        |trial| trial.send(Message::Revert),
+        Trial::leave,
+        // The save fails first, and is tried again.
+        |trial| {
+            trial.deny();
+            trial.wait(LIMIT);
+            trial.allow();
+            assert!(trial.asks());
+            trial.wait(AGAIN);
+        },
+    ];
+    for written in PAIRS {
+        for (at, end) in ends.iter().enumerate() {
+            for keys in [[Key::Scale, Key::Transform], [Key::Transform, Key::Scale]] {
+                let mut trial = Trial::new(written);
+                let before = trial.saved();
+                for key in keys {
+                    trial.unset(LAPTOP, key);
+                }
+                assert_eq!(trial.saved().get(LAPTOP), None);
+                end(&mut trial);
+                assert_eq!(trial.saved(), before, "{at} {keys:?} {written}");
+                assert!(!trial.asks());
+                assert!(!trial.says("changed by something else"));
+            }
+        }
+    }
+}
+
+/// A step of [`every_short_order_of_changes_is_undone`], for one of its keys.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Step {
+    Set(usize),
+    Unset(usize),
+    /// Somebody else sets the key.
+    Theirs(usize),
+    /// Somebody else removes the table of the monitor of the first key.
+    TableGone,
+    FileGone,
+}
+
+/// The settings of the monitors as another program could write them.
+fn written_out(displays: &toml::Table) -> String {
+    let mut text = String::new();
+    for (monitor, keys) in displays {
+        text += &format!("[displays.{}]\n", quoted(monitor));
+        for (key, value) in keys.as_table().unwrap() {
+            text += &match value {
+                Value::String(value) => format!("{key} = {value:?}\n"),
+                Value::Float(value) => format!("{key} = {value:?}\n"),
+                Value::Boolean(value) => format!("{key} = {value}\n"),
+                other => unreachable!("{other:?} is not used here"),
+            };
+        }
+    }
+    text
+}
+
+/// Runs all orders of up to three of the steps, in each way of writing, and compares what is
+/// left with what somebody else alone would have left.
+fn undo_all_orders(written: &[&str], keys: &[(&str, Key)]) {
+    let new = |key: Key, theirs: bool| -> Value {
+        match (key, theirs) {
+            (Key::Scale, false) => 2.0.into(),
+            (Key::Scale, true) => 1.25.into(),
+            (Key::Transform, false) => "180".into(),
+            (Key::Transform, true) => "270".into(),
+            (Key::Off, theirs) => theirs.into(),
+            _ => unreachable!("not used here"),
+        }
+    };
+    let mut steps = vec![Step::TableGone, Step::FileGone];
+    for at in 0..keys.len() {
+        steps.extend([Step::Set(at), Step::Unset(at), Step::Theirs(at)]);
+    }
+    let is_ours = |step: &Step| matches!(step, Step::Set(_) | Step::Unset(_));
+    let mut orders: Vec<Vec<Step>> = vec![Vec::new()];
+    for from in 0.. {
+        let Some(order) = orders.get(from).cloned() else {
+            break;
+        };
+        for step in steps.iter().filter(|_| order.len() < 3) {
+            // Two steps of somebody else are one: the page sees only what comes out.
+            if is_ours(step) || order.last().is_some_and(is_ours) {
+                orders.push([&order[..], &[*step]].concat());
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let config = Config::in_dir(dir.path());
+    let load = || {
+        let loaded = config.load::<toml::Table>(Shared::TABLE);
+        assert!(loaded.error.is_none(), "{:?}", loaded.error);
+        path.exists().then_some(loaded.settings)
+    };
+    let values = |table: &Option<toml::Table>| -> Vec<Option<Value>> {
+        let value = |&(monitor, key): &(&str, Key)| {
+            let table = table.as_ref()?;
+            check::value(table, monitor, key).cloned()
+        };
+        keys.iter().map(value).collect()
+    };
+    for written in written {
+        for order in &orders {
+            fs::write(&path, written).unwrap();
+            let ledger = Ledger::default();
+            // Without the page.
+            let mut wanted = values(&load());
+            for (monitor, _) in keys {
+                let mut set = keys.iter().zip(&wanted);
+                let is_set = set.any(|((other, _), value)| other == monitor && value.is_some());
+                assert!(is_set, "nothing to lose for {monitor} in\n{written}");
+            }
+            for step in order {
+                let now = load();
+                match *step {
+                    Step::Set(at) | Step::Unset(at) => {
+                        let (monitor, key) = keys[at];
+                        let to = matches!(step, Step::Set(_)).then(|| new(key, false));
+                        let edit = config.edit(Shared::TABLE);
+                        ledger
+                            .change(now.as_ref(), &edit, &load, monitor, key, to)
+                            .unwrap();
+                    }
+                    Step::Theirs(at) => {
+                        let (monitor, key) = keys[at];
+                        let name = format!("{}.{}", quoted(monitor), key.name());
+                        let edit = config.edit(Shared::TABLE);
+                        edit.set(&name, new(key, true)).save().unwrap();
+                        wanted[at] = Some(new(key, true));
+                    }
+                    Step::TableGone => {
+                        // Nobody can remove what is not there.
+                        let gone = now.and_then(|mut now| {
+                            now.remove(keys[0].0)?;
+                            Some(now)
+                        });
+                        if let Some(rest) = gone {
+                            fs::write(&path, written_out(&rest)).unwrap();
+                            for (at, (monitor, _)) in keys.iter().enumerate() {
+                                if *monitor == keys[0].0 {
+                                    wanted[at] = None;
+                                }
+                            }
+                        }
+                    }
+                    Step::FileGone => {
+                        let _ = fs::remove_file(&path);
+                        wanted.fill(None);
+                    }
+                }
+            }
+            let now = load();
+            let first = values(&now);
+            let edit = config.edit(Shared::TABLE);
+            ledger.undo(now.as_ref(), &edit).unwrap();
+            assert_eq!(values(&load()), wanted, "{order:?} from\n{written}");
+            // It says that all came back only when it did.
+            let theirs = order.iter().any(|step| !is_ours(step));
+            assert!(theirs || ledger.end() == End::All, "{order:?}");
+            assert!(ledger.end() != End::None || values(&load()) == first);
+        }
+    }
+}
+
+#[test]
+fn every_short_order_of_changes_is_undone() {
+    let keys = [
+        (LAPTOP, Key::Scale),
+        (LAPTOP, Key::Transform),
+        (LAPTOP, Key::Off),
+    ];
+    undo_all_orders(&PAIRS, &keys);
+    let single = PAIRS.map(|pair| {
+        let pair = pair.replace("displays.eDP-1.transform = \"90\"\n", "");
+        let pair = pair.replace(", eDP-1.transform = \"90\"", "");
+        let pair = pair.replace(", transform = \"90\"", "");
+        pair.replace("eDP-1.transform = \"90\"\n", "")
+            .replace("transform = \"90\"\n", "")
+    });
+    undo_all_orders(&single.each_ref().map(String::as_str), &keys);
+}
+
+#[test]
+fn every_short_order_of_changes_to_two_monitors_is_undone() {
+    let keys = [
+        (LAPTOP, Key::Scale),
+        (DELL, Key::Scale),
+        (DELL, Key::Transform),
+    ];
+    let both = PAIRS.map(|pair| {
+        let one = |name: &str| pair.replace("eDP-1", name);
+        match pair {
+            // Inline tables are on one line.
+            _ if pair.starts_with("displays = ") => {
+                let first = one(LAPTOP).replace(" }\n", "");
+                let second = one(DELL).replace("displays = { ", "");
+                let close = if pair.contains("eDP-1 =") { " }" } else { "" };
+                let first = first.trim_end_matches(" }");
+                format!("{first}{close}, {second}")
+            }
+            _ => one(LAPTOP) + &one(DELL).replace("[displays]\n", ""),
+        }
+    });
+    undo_all_orders(&both.each_ref().map(String::as_str), &keys);
+}
+
+#[test]
+fn a_key_that_was_set_and_unset_on_the_way_loses_no_other_one() {
+    let mut trial = Trial::new("displays.eDP-1.scale = 1.5\n");
+    trial.set(LAPTOP, Key::Transform, "90");
+    trial.unset(LAPTOP, Key::Scale);
+    trial.unset(LAPTOP, Key::Transform);
+    trial.wait(LIMIT);
+    let saved = trial.saved();
+    let saved = saved.get(LAPTOP).unwrap();
+    assert_eq!((saved.scale, saved.transform), (Some(1.5), None));
+}
+
+#[test]
+fn a_table_that_is_gone_stays_so_when_the_page_makes_it_again() {
+    for written in PAIRS {
+        let mut trial = Trial::new(written);
+        trial.unset(LAPTOP, Key::Scale);
+        assert!(trial.store.finish(PATIENCE));
+        trial.write_config("# all gone\n");
+        trial.read();
+        trial.set(LAPTOP, Key::Transform, "180");
+        trial.wait(LIMIT);
+        assert_eq!(trial.saved().get(LAPTOP), None, "{written}");
+    }
+}
+
+#[test]
+fn a_table_that_somebody_else_made_and_removed_is_theirs() {
+    let mut trial = Trial::new("displays.eDP-1.scale = 1.5\n");
+    // This save takes the table away.
+    trial.unset(LAPTOP, Key::Scale);
+    assert!(trial.store.finish(PATIENCE));
+    trial.write_config("[displays.eDP-1]\ntransform = \"90\"\n");
+    trial.set(DELL, Key::Scale, 2.0);
+    assert!(trial.store.finish(PATIENCE));
+    trial.write_config("");
+    trial.wait(LIMIT);
+    assert_eq!(trial.config(), "");
+}
+
+#[test]
+fn an_undoing_keeps_the_way_of_writing() {
+    let written = "displays.eDP-1.scale = 1.5\n";
+    let mut trial = Trial::new(written);
+    trial.set(LAPTOP, Key::Transform, "90");
+    trial.set(LAPTOP, Key::Scale, 2.0);
+    trial.wait(LIMIT);
+    assert_eq!(trial.config(), written);
+    // Also when the table would be empty on the way.
+    trial.set(LAPTOP, Key::Transform, "90");
+    trial.unset(LAPTOP, Key::Scale);
+    trial.wait(LIMIT);
+    assert_eq!(trial.config(), written);
+}
+
+#[test]
+fn an_undoing_with_nothing_to_put_back_saves_nothing() {
+    let mut trial = Trial::new(MINE);
+    trial.set(LAPTOP, Key::Scale, 2.0);
+    trial.write_config(&trial.config().replace("2.0", "1.25"));
+    // So it cannot fail either.
+    trial.deny();
+    trial.wait(LIMIT);
+    trial.allow();
+    assert!(!trial.asks());
+}
+
+#[test]
+fn the_page_says_when_something_was_not_put_back() {
+    let all = "so the previous ones were put back";
+    let some = "put back, except where the settings file was changed by something else";
+    let none = "None of the previous display settings were put back";
+    // One of two values.
+    for asked in [false, true] {
+        let mut trial = Trial::new(PAIRS[0]);
+        trial.unset(LAPTOP, Key::Transform);
+        trial.set(LAPTOP, Key::Scale, 2.0);
+        trial.write_config(&trial.config().replace("2.0", "1.25"));
+        if asked {
+            trial.send(Message::Revert);
+        } else {
+            trial.wait(LIMIT);
+        }
+        assert!(trial.says(some) && !trial.says(all));
+        assert_eq!(trial.says("Nobody confirmed"), !asked);
+        let saved = trial.saved();
+        let saved = saved.get(LAPTOP).unwrap();
+        let wanted = (Some(1.25), Some(Transform::Rotate90));
+        assert_eq!((saved.scale, saved.transform), wanted);
+    }
+    // The only one, and one of a file that is gone.
+    let mut trial = Trial::new(PAIRS[0]);
+    trial.set(LAPTOP, Key::Scale, 2.0);
+    trial.write_config(&trial.config().replace("2.0", "1.25"));
+    trial.wait(LIMIT);
+    assert!(trial.says(none) && !trial.says(all));
+    let mut trial = Trial::new(PAIRS[0]);
+    trial.set(LAPTOP, Key::Scale, 2.0);
+    assert!(trial.store.finish(PATIENCE));
+    fs::remove_file(trial.dir.path().join("config.toml")).unwrap();
+    trial.wait(LIMIT);
+    assert!(trial.says(none) && !trial.says(all));
+    // Somebody else put the old value back, so nothing is missing.
+    let mut trial = Trial::new(PAIRS[0]);
+    trial.set(LAPTOP, Key::Scale, 2.0);
+    assert!(trial.store.finish(PATIENCE));
+    trial.write_config(PAIRS[0]);
+    trial.wait(LIMIT);
+    assert!(trial.says(all));
+    // An edit that a later change of the page noted already.
+    let mut trial = Trial::new(PAIRS[0]);
+    trial.set(LAPTOP, Key::Scale, 2.0);
+    trial.write_config(&trial.config().replace("2.0", "1.25"));
+    trial.set(LAPTOP, Key::Transform, "180");
+    trial.wait(LIMIT);
+    assert!(trial.says(some));
+    // Of the same key: that edit is the previous value then, and comes back.
+    let mut trial = Trial::new(PAIRS[0]);
+    trial.set(LAPTOP, Key::Scale, 2.0);
+    trial.write_config(&trial.config().replace("2.0", "1.25"));
+    trial.set(LAPTOP, Key::Scale, 3.0);
+    trial.wait(LIMIT);
+    assert!(trial.says(all));
+    assert_eq!(trial.saved().get(LAPTOP).unwrap().scale, Some(1.25));
+}
+
 #[test]
 fn a_change_after_the_table_is_gone_does_not_bring_the_old_value_back() {
     let mut trial = Trial::new(MINE);

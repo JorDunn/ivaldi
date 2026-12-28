@@ -14,7 +14,7 @@ use midgard::widget::{self, BannerStatus, SettingsRow, text};
 use midgard::{Chrome, Theme, style};
 use midgard_config::niri::Mode;
 
-use super::check::{Check, Phase};
+use super::check::{Check, End, Phase};
 use super::keep::keep;
 use super::{Block, Control, Displays, Draft, Key, Message, Monitor, QUESTION};
 use crate::focus::{on_leave, on_vanish};
@@ -108,11 +108,27 @@ fn ask(page: &Displays, check: &Check) -> (BannerStatus, String, &'static str) {
 }
 
 fn outcome<'a>(page: &Displays, theme: &Theme) -> Element<'a, Message> {
-    if !page.undone {
+    let Some(undone) = page.undone else {
         return Space::new().into();
-    }
-    let words = "Nobody confirmed the new display settings, so the previous ones were put back.";
-    banner(theme, BannerStatus::Info, words.to_owned())
+    };
+    let nobody = "Nobody confirmed the new display settings";
+    let why = if undone.unasked {
+        format!("{nobody}. ")
+    } else {
+        String::new()
+    };
+    let words = match undone.end {
+        End::All => format!("{nobody}, so the previous ones were put back."),
+        End::Some => format!(
+            "{why}The previous display settings were put back, except where the settings file \
+             was changed by something else meanwhile. That was left as it is."
+        ),
+        End::None => format!(
+            "{why}None of the previous display settings were put back, because the settings file \
+             was changed by something else meanwhile. That was left as it is."
+        ),
+    };
+    banner(theme, BannerStatus::Info, words)
 }
 
 /// What is wrong with the line that includes Midgard's file, for all monitors.

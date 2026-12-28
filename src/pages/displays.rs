@@ -32,9 +32,9 @@
 //!
 //! What to put back is noted by the save itself, on the store's thread: see [`check`]. So it is
 //! what the file said right before, whatever the page showed. A key that somebody else changed
-//! since is left alone, and so is everything else in the file. When the file is gone, the
-//! changes are gone with it, and there is nothing to put back. A file that cannot be read or
-//! written is a failed undoing.
+//! since is left alone, and so is everything else in the file. When the file or the table of
+//! the monitor is gone, the changes are gone with it, and it is not made again. The page then
+//! says that not all was put back. A file that cannot be read or written is a failed undoing.
 //!
 //! A monitor that is unplugged meanwhile changes nothing: its settings are undone by name.
 //!
@@ -68,7 +68,7 @@ use toml::Value;
 use super::Page;
 use super::form::Offer;
 use crate::focus::{focus_in, restore, reveal};
-use check::{Check, Ledger, Phase, ticks};
+use check::{Check, End, Ledger, Phase, ticks};
 
 pub use check::Clock;
 
@@ -193,8 +193,8 @@ pub struct Displays {
     checks: u64,
     /// How many changes the user has made, in all checks.
     changes: u64,
-    /// Changes were undone without the user asking, and nothing was changed since.
-    undone: bool,
+    /// The last undoing, when there is something to say about it and nothing was changed since.
+    undone: Option<Undone>,
     /// The clocks that go on after the page was left.
     waiting: Vec<mpsc::UnboundedSender<Message>>,
 }
@@ -249,7 +249,7 @@ impl Displays {
             check: None,
             checks: 0,
             changes: 0,
-            undone: false,
+            undone: None,
             waiting: Vec::new(),
         }
     }
@@ -506,11 +506,11 @@ impl Displays {
         check.saving += 1;
         self.changes += 1;
         let (number, ledger) = (check.number, check.ledger.clone());
-        self.undone = false;
+        self.undone = None;
         check::put(&mut table, &name, control.key, to.clone());
         let key = control.key;
         let save = self.table.save_with(table, move |now, edit, again| {
-            ledger.change(&now.unwrap_or_default(), &edit, again, &name, key, to)
+            ledger.change(now.as_ref(), &edit, again, &name, key, to)
         });
         self.refresh_settings();
         Task::batch([
@@ -576,7 +576,7 @@ impl Displays {
         }
         check.phase = Phase::Undoing;
         let ledger = check.ledger.clone();
-        let table = ledger.undone(table.clone());
+        let table = ledger.undone(table);
         // After the saves of the changes, because the store does one after the other.
         let save = self
             .table
@@ -597,7 +597,12 @@ impl Displays {
             check.phase = Phase::Failed { again };
             return Task::none();
         }
-        self.undone = check.unasked;
+        let undone = Undone {
+            unasked: check.unasked,
+            end: check.ledger.end(),
+        };
+        // The user who asked for it and got it needs no message.
+        self.undone = (undone.unasked || undone.end != End::All).then_some(undone);
         self.settle()
     }
 
@@ -659,6 +664,14 @@ impl Displays {
             None => Block::None,
         }
     }
+}
+
+/// How changes were undone.
+#[derive(Debug, Clone, Copy)]
+struct Undone {
+    /// The user did not ask for it.
+    unasked: bool,
+    end: End,
 }
 
 /// The user's own block for a monitor, where niri includes the file of the monitors.

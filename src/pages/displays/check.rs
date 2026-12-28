@@ -62,7 +62,7 @@ pub enum Phase {
 
 /// One key of one monitor that a save has changed.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Landed {
+struct Landed {
     /// The name of the monitor's table.
     monitor: String,
     key: Key,
@@ -70,104 +70,174 @@ pub struct Landed {
     before: Option<Value>,
     /// What the last change wrote.
     written: Option<Value>,
-    /// The monitor's table was there after that. Without its last key it goes away with the
-    /// save where it has no header, as in `displays.DP-1.scale = 2`.
-    has_table: bool,
 }
 
-/// What the saves of one check did, in the order in which they did it. The store's thread
-/// writes it, so it is right whatever the page knows by then.
+/// What the saves of one check did. The store's thread writes it, so it is right whatever the
+/// page knows by then.
+///
+/// Before each save it is compared with the file. A key that no longer has what was written
+/// was changed by somebody else, and from then on it is none of ours.
 #[derive(Clone, Default)]
-pub struct Ledger(Arc<Mutex<Vec<Landed>>>);
+pub struct Ledger(Arc<Mutex<Record>>);
+
+#[derive(Default)]
+struct Record {
+    /// The keys to put back.
+    landed: Vec<Landed>,
+    /// The monitors whose table went away with a save of ours, because that unset its last key.
+    /// It does so for a table without a header, as in `displays.DP-1.scale = 2`.
+    emptied: Vec<String>,
+    /// The keys that somebody else changed, so that the previous value does not come back.
+    lost: Vec<(String, Key)>,
+    /// How the undoing ended.
+    end: End,
+}
+
+/// What an undoing put back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum End {
+    /// Every previous value is in the file.
+    #[default]
+    All,
+    /// All but what somebody else changed.
+    Some,
+    /// Nothing, because somebody else changed all of it.
+    None,
+}
 
 impl Ledger {
     /// Never held while a file is read or saved, so the UI thread can take it.
-    fn lock(&self) -> MutexGuard<'_, Vec<Landed>> {
+    fn lock(&self) -> MutexGuard<'_, Record> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.lock().is_empty()
+        self.lock().landed.is_empty()
     }
 
-    /// Saves `to` for `key` of `monitor`, and notes how to undo it.
+    /// How the undoing that worked ended.
+    pub fn end(&self) -> End {
+        self.lock().end
+    }
+
+    /// Saves `to` for `key` of `monitor`, and notes how to undo it. `now` is the table before
+    /// that, and `again` reads it after that. Without a file there is none.
     pub fn change(
         &self,
-        now: &Table,
+        now: Option<&Table>,
         edit: &Edit,
         again: &dyn Fn() -> Option<Table>,
         monitor: &str,
         key: Key,
         to: Option<Value>,
     ) -> Result<(), ConfigError> {
+        self.lock().compare(now);
+        let empty = Table::new();
+        let now = now.unwrap_or(&empty);
         save(now, edit, &[(monitor, key, to.as_ref())])?;
-        let has_table =
-            to.is_some() || again().is_none_or(|displays| displays.contains_key(monitor));
-        let before = value(now, monitor, key).cloned();
-        let mut landed = self.lock();
-        let known = landed
-            .iter()
-            .position(|other| other.monitor == monitor && other.key == key);
-        match known {
-            Some(at) => {
-                let known = &mut landed[at];
-                // Somebody else changed it since, and that is what must come back.
-                if !known.is_in(now) {
-                    known.before = before;
-                }
-                known.written = to;
-                known.has_table = has_table;
-                if known.before == known.written {
-                    landed.remove(at);
+        // When that cannot be read, a value that comes back is better than one that is lost.
+        let has_table = again().is_some_and(|displays| displays.contains_key(monitor));
+        let mut record = self.lock();
+        // For all keys of the monitor, also those that were unset before.
+        record.emptied.retain(|other| other != monitor);
+        if !has_table {
+            record.emptied.push(monitor.to_owned());
+        }
+        let mut landed = record.landed.iter();
+        match landed.position(|other| other.monitor == monitor && other.key == key) {
+            Some(at) if record.landed[at].before == to => drop(record.landed.remove(at)),
+            Some(at) => record.landed[at].written = to,
+            None => {
+                let before = value(now, monitor, key).cloned();
+                if before != to {
+                    // What somebody else wrote is what comes back now.
+                    record
+                        .lost
+                        .retain(|(other, lost)| other != monitor || *lost != key);
+                    record.landed.push(Landed {
+                        monitor: monitor.to_owned(),
+                        key,
+                        before,
+                        written: to,
+                    });
                 }
             }
-            None if before == to => {}
-            None => landed.push(Landed {
-                monitor: monitor.to_owned(),
-                key,
-                before,
-                written: to,
-                has_table,
-            }),
         }
         Ok(())
     }
 
     /// Puts back what was there before the changes, where the file still says what they
     /// wrote. What somebody else changed since then stays.
-    /// Without a file there is nothing to put back.
     pub fn undo(&self, now: Option<&Table>, edit: &Edit) -> Result<(), ConfigError> {
-        let Some(now) = now else {
-            self.lock().clear();
-            return Ok(());
+        let landed = {
+            let mut record = self.lock();
+            record.compare(now);
+            record.landed.clone()
         };
-        let landed = self.lock().clone();
-        let ours = landed.iter().filter(|each| each.is_in(now));
-        let back: Vec<_> = ours
+        let mut back: Vec<_> = landed
+            .iter()
             .map(|each| (&*each.monitor, each.key, each.before.as_ref()))
             .collect();
-        save(now, edit, &back)?;
-        self.lock().clear();
+        // Values first, so that no table goes away on the way and comes back elsewhere.
+        back.sort_by_key(|(_, _, before)| before.is_none());
+        if let Some(now) = now {
+            save(now, edit, &back)?;
+        }
+        let mut record = self.lock();
+        record.end = match (record.lost.is_empty(), back.is_empty()) {
+            (true, _) => End::All,
+            (false, false) => End::Some,
+            (false, true) => End::None,
+        };
+        record.landed.clear();
         Ok(())
     }
 
     /// `table` as [`undo`](Self::undo) leaves it, for the controls to show until then.
-    pub fn undone(&self, mut table: Table) -> Table {
-        for each in &*self.lock() {
-            if each.is_in(&table) {
-                put(&mut table, &each.monitor, each.key, each.before.clone());
+    pub fn undone(&self, table: &Table) -> Table {
+        let mut undone = table.clone();
+        let record = self.lock();
+        for each in &record.landed {
+            if each.is_in(table, &record.emptied) {
+                put(&mut undone, &each.monitor, each.key, each.before.clone());
             }
         }
-        table
+        undone
+    }
+}
+
+impl Record {
+    /// Drops the keys that somebody else changed since the last save of ours.
+    fn compare(&mut self, now: Option<&Table>) {
+        let Self {
+            landed,
+            emptied,
+            lost,
+            ..
+        } = self;
+        landed.retain(|each| {
+            if now.is_some_and(|now| each.is_in(now, emptied)) {
+                return true;
+            }
+            let is = now.and_then(|now| value(now, &each.monitor, each.key));
+            if is != each.before.as_ref() {
+                lost.push((each.monitor.clone(), each.key));
+            }
+            false
+        });
+        // A table that is there again is somebody else's. If it goes away, so did they.
+        emptied.retain(|monitor| now.is_some_and(|now| !now.contains_key(monitor)));
     }
 }
 
 impl Landed {
     /// Whether the file still has what was written. An unset key also needs the table that it
-    /// is missing from, unless the save took that away: else somebody else did.
-    fn is_in(&self, now: &Table) -> bool {
+    /// is missing from, unless a save of ours took that away: else somebody else did.
+    fn is_in(&self, now: &Table, emptied: &[String]) -> bool {
         value(now, &self.monitor, self.key) == self.written.as_ref()
-            && (self.written.is_some() || !self.has_table || now.contains_key(&self.monitor))
+            && (self.written.is_some()
+                || now.contains_key(&self.monitor)
+                || emptied.contains(&self.monitor))
     }
 }
 
