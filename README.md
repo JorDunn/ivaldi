@@ -32,13 +32,13 @@ chosen, and the lock screen at the next lock. The page says when `[lockscreen]` 
 
 The same page sets the image of the login screen. A switch, `use_on_login_screen`, gives the
 login screen the wallpaper too; without a wallpaper it can only be turned off, and the page
-says that a wallpaper chosen while it is on also goes there. **Choose login image** sets an image of its own,
-`login_screen_path`, which the login screen uses even when the switch is off, and
-**Remove login image** clears it. A login image must be JPEG, PNG or WebP, at most 16 MiB
-and at most 7680 pixels on each side; the page also says when the image in force for the
-login screen is outside these limits. The page only saves the settings: vordr makes a copy
-of the image outside your home folder, and anyone at the login screen can see it without a
-password.
+says that a wallpaper chosen while it is on also goes there. **Choose login image** sets an
+image of its own, `login_screen_path`, which the login screen uses even when the switch is
+off, and **Remove login image** clears it. A login image must be JPEG, PNG or WebP, at most
+16 MiB and at most 7680 pixels on each side; the page also says when the image in force for
+the login screen is outside these limits. The page only saves the settings: vordr makes a
+copy of the image outside your home folder, and anyone at the login screen can see it
+without a password.
 
 The fourth page, **Input**, sets up the keyboard (XKB layout, variant and options, Num Lock,
 repeat delay and rate), the touchpad and the mouse, in the `[input]` table of
