@@ -418,7 +418,7 @@ fn pages_that_come_late_disturb_neither_the_open_page_nor_the_search() {
 
 #[test]
 fn a_page_file_that_does_not_load_is_reported_with_its_reason() {
-    let newer = example().replace("schema = 1", "schema = 2");
+    let newer = example().replace("schema = 1", "schema = 3");
     let mut trial = Trial::new(
         &[
             (&format!("{SYSTEM}/example.toml"), example()),
@@ -431,7 +431,7 @@ fn a_page_file_that_does_not_load_is_reported_with_its_reason() {
     trial.window.send(Message::Open(2));
     let path = trial.dir.path().join(USER).join("newer.toml");
     assert!(trial.shows(path.to_str().unwrap()));
-    assert!(trial.shows("Line 1: `schema` is 2, and this ivaldi reads up to 1"));
+    assert!(trial.shows("Line 1: `schema` is 3, and this ivaldi reads up to 2"));
     let reasons = "Line 2: `title` must be a string that is not blank and is one line";
     let mut ui = trial.ui();
     let found = ui.find(|target: Candidate<'_>| match target {

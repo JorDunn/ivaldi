@@ -173,6 +173,9 @@ pub struct Node {
     pub name: String,
     /// The arguments that are strings, such as the name of an `output`.
     pub arguments: Vec<String>,
+    /// The properties whose value is a string or a boolean, such as `app-id` of a `match`,
+    /// in the order of their names.
+    pub properties: Vec<(String, String)>,
     pub children: Vec<Node>,
     /// The file that has it.
     pub file: Arc<Path>,
@@ -579,7 +582,18 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 fn kept(node: &SpannedNode<Span>, file: &Arc<Path>) -> Node {
     let arguments = node.arguments.iter();
+    let properties = node.properties.iter();
     Node {
+        properties: properties
+            .filter_map(|(name, value)| {
+                let value = match &*value.literal {
+                    Literal::String(text) => text.to_string(),
+                    Literal::Bool(value) => value.to_string(),
+                    _ => return None,
+                };
+                Some((name.to_string(), value))
+            })
+            .collect(),
         name: node.node_name.to_string(),
         arguments: arguments
             .filter_map(|argument| match &*argument.literal {

@@ -32,12 +32,12 @@ const TYPES: [Type; 8] = [
     },
     Type {
         name: "integer",
-        keys: &["min", "max", "step", "unit"],
+        keys: &["min", "max", "step", "step-start", "unit"],
         read: number::read_integer,
     },
     Type {
         name: "decimal",
-        keys: &["min", "max", "step", "unit"],
+        keys: &["min", "max", "step", "step-start", "unit"],
         read: number::read_decimal,
     },
     Type {
@@ -134,7 +134,21 @@ fn read_type(report: &mut Report, table: &Table) -> Option<&'static Type> {
 
 /// Reports the keys that no control has, and those that belong to another type.
 fn check_keys(report: &mut Report, table: &Table, control_type: Option<&Type>) {
+    let schema = report.schema;
     table.refuse_keys(report, |key| {
+        if key == number::STEP_START && schema < number::STEP_START_SCHEMA {
+            // The advice would not help a control that no schema gives the key.
+            let takes = control_type.is_some_and(|known| known.keys.contains(&key));
+            return Some(if takes {
+                format!(
+                    "{} in `schema` {schema}: it needs `schema = {}`",
+                    unknown_key(key),
+                    number::STEP_START_SCHEMA
+                )
+            } else {
+                unknown_key(key)
+            });
+        }
         if COMMON_KEYS.contains(&key) {
             return None;
         }

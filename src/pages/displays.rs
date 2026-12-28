@@ -390,6 +390,7 @@ impl Displays {
                 min: Some(*SCALE.start()),
                 max: Some(*SCALE.end()),
                 step: 1.0,
+                step_start: None,
                 unit: None,
             })
             .typed(text(0));
@@ -399,6 +400,7 @@ impl Displays {
             min: Some(i32::MIN.into()),
             max: Some(i32::MAX.into()),
             step: 1,
+            step_start: None,
             unit: None,
         });
         let (x, y) = (whole.typed(text(0))?, whole.typed(text(1))?);

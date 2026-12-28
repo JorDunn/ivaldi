@@ -21,12 +21,15 @@ mod broken;
 mod displays;
 mod form;
 mod input;
+mod layout;
 mod niri;
 
 #[cfg(test)]
 pub(crate) use displays::{Clock, Displays};
 #[cfg(test)]
 pub(crate) use input::Input;
+#[cfg(test)]
+pub(crate) use layout::Layout;
 use std::any::Any;
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -49,6 +52,7 @@ pub fn registry(store: &Store, places: &Places) -> Vec<Entry> {
         entry(appearance::Appearance::new(store)),
         entry(input::Input::new(store, places)),
         entry(displays::Displays::new(store, places)),
+        entry(layout::Layout::new(store, places)),
         entry(niri::Niri::new(places)),
     ]
 }

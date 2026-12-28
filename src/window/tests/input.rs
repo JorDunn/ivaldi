@@ -435,3 +435,104 @@ fn the_window_has_the_page() {
     let pages = pages::registry(&Store::in_dir(dir.path()), &Places::in_dir(dir.path()));
     assert!(pages.iter().any(|page| page.title() == "Input"));
 }
+
+#[test]
+fn a_typed_layout_is_not_lost_by_one_key_press() {
+    let mut trial = open("[input.keyboard]\nxkb.layout = \"us,de\"\n");
+    let layout = |trial: &Trial| loaded(trial).keyboard.xkb.layout;
+    choose(&mut trial, LAYOUT, Named::ArrowDown, 1);
+    assert_eq!(layout(&trial).as_deref(), Some("us"));
+    // The arrow back brings the typed one again.
+    choose(&mut trial, LAYOUT, Named::ArrowUp, 1);
+    assert_eq!(layout(&trial).as_deref(), Some("us,de"));
+    // Also by way of "not set".
+    choose(&mut trial, LAYOUT, Named::ArrowUp, 1);
+    assert_eq!(layout(&trial), None);
+    choose(&mut trial, LAYOUT, Named::ArrowDown, 1);
+    assert_eq!(layout(&trial).as_deref(), Some("us,de"));
+    // It stays in its field as text.
+    assert!(trial.shows("us,de"));
+}
+
+#[test]
+fn only_the_settings_of_the_page_are_said_to_win() {
+    let after = "come after the line";
+    let not_offered = "input { focus-follows-mouse; trackpoint { natural-scroll; }; \
+        keyboard { track-layout \"window\"; }; mod-key \"Alt\"; }\n";
+    // A section can be in each file only once, so the one before the line has its own.
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("config/niri")).unwrap();
+    let before = "input { touchpad { tap; }; }\n";
+    fs::write(dir.path().join("config/niri/before.kdl"), before).unwrap();
+    let niri = format!("include \"before.kdl\"\n{INCLUDE}{not_offered}");
+    let mut trial = open_in(dir, "", &niri, None);
+    trial.until("the config", |trial| says(trial, "has such a block"));
+    assert!(!says(&trial, after));
+
+    let niri = format!(
+        "{INCLUDE}input {{ focus-follows-mouse; keyboard {{ repeat-rate 3; track-layout \
+         \"window\"; numlock; }}; mouse; }}\n"
+    );
+    let mut trial = open_in(tempfile::tempdir().unwrap(), "", &niri, None);
+    trial.until(after, |trial| says(trial, after));
+    for named in [
+        "input: keyboard repeat-rate",
+        "input: keyboard numlock",
+        "input: mouse",
+    ] {
+        assert!(says(&trial, named), "{named}");
+    }
+    for unnamed in ["focus-follows-mouse", "track-layout", "touchpad,"] {
+        assert!(!says(&trial, unnamed), "{unnamed}");
+    }
+}
+
+#[test]
+fn a_block_after_the_line_is_not_said_to_be_dropped() {
+    let niri = format!(
+        "{INCLUDE}input {{ touchpad {{ tap; }}; keyboard {{ xkb {{ layout \"de\"; }}; }}; }}\n"
+    );
+    let mut trial = open_in(tempfile::tempdir().unwrap(), "", &niri, None);
+    trial.until("the notice", |trial| says(trial, "come after the line"));
+    for name in ["xkb", "touchpad"] {
+        let words = format!("has a block ({name}), which wins over this page");
+        assert!(says(&trial, &words), "{name}");
+    }
+    assert!(!says(
+        &trial,
+        "your niri config's xkb block no longer counts"
+    ));
+    assert!(!says(
+        &trial,
+        "your niri config's touchpad block no longer counts"
+    ));
+    // There is no such block for the mouse.
+    assert!(says(
+        &trial,
+        "your niri config's mouse block no longer counts"
+    ));
+}
+
+#[test]
+fn the_page_says_what_niri_does_with_a_layout_that_does_not_exist() {
+    let trial = open("");
+    assert!(says(&trial, "a reload keeps the keymap that it has"));
+    assert!(says(
+        &trial,
+        "at its start niri falls back to the default one"
+    ));
+}
+
+#[test]
+fn a_step_from_a_wrong_value_starts_at_the_value_of_niri() {
+    let mut trial = open("[input.keyboard]\nrepeat-delay = \"slow\"\nrepeat-rate = 999\n");
+    for control in [DELAY, RATE] {
+        trial.focus(id(control));
+        trial.tab();
+        trial.window.key(Named::Enter);
+        trial.redraw();
+    }
+    let keyboard = loaded(&trial).keyboard;
+    assert_eq!(keyboard.repeat_delay, Some(550));
+    assert_eq!(keyboard.repeat_rate, Some(20));
+}

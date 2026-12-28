@@ -10,7 +10,7 @@ use std::sync::Arc;
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, column, container, row};
 use iced::{Center, Element, Fill, Subscription, Task, clipboard};
-use ivaldi::niri::{self, Midgard, Places, Snapshot, State};
+use ivaldi::niri::{self, Item, Midgard, Node, Places, Snapshot, State};
 use midgard::convert::mono_font;
 use midgard::widget::{self, BannerStatus, text};
 use midgard::{Chrome, Icon, Theme, style};
@@ -202,6 +202,48 @@ fn message(file: Midgard, state: Option<&State>) -> (BannerStatus, String) {
             let words = format!("It cannot be told whether niri includes {name}. {reason}");
             (BannerStatus::Danger, words)
         }
+    }
+}
+
+/// The user's settings after the last line that includes `midgard.kdl`, where a later
+/// setting wins over Midgard's. Empty without such a line.
+pub(super) fn after_line(items: &[Item]) -> &[Item] {
+    let line = items
+        .iter()
+        .rposition(|item| *item == Item::Include(Midgard::Main));
+    line.map_or(&[], |line| &items[line + 1..])
+}
+
+/// ` (in x.kdl)` for a setting that is not in the file that niri was given.
+pub(super) fn elsewhere(found: &Snapshot, node: &Node) -> String {
+    match node.file.file_name() {
+        Some(name) if Some(&*node.file) != found.config.as_deref() => {
+            format!(" (in {})", name.to_string_lossy())
+        }
+        _ => String::new(),
+    }
+}
+
+/// What a page says when niri does not read its settings from `midgard.kdl` at all, or
+/// when that cannot be told.
+pub(super) fn unfollowed(found: &Snapshot) -> Option<(BannerStatus, String)> {
+    let name = Midgard::Main.file_name();
+    match found.state(Midgard::Main) {
+        State::Included | State::Misplaced(_) => None,
+        State::NotIncluded => Some((
+            BannerStatus::Warning,
+            format!(
+                "niri does not include {name}, so the settings on this page have no effect. \
+                 The niri page shows the line to add."
+            ),
+        )),
+        State::Unknown(_) => Some((
+            BannerStatus::Info,
+            format!(
+                "It cannot be told whether niri includes {name}, so these settings may have \
+                 no effect. The niri page says why."
+            ),
+        )),
     }
 }
 

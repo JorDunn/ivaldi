@@ -13,7 +13,7 @@ use std::thread;
 use iced::futures::channel::oneshot;
 use iced::widget::{Space, column, container};
 use iced::{Element, Padding, Subscription, Task};
-use ivaldi::niri::{self, Item, Midgard, Places, Snapshot, State};
+use ivaldi::niri::{self, Item, Midgard, Places, Snapshot};
 use ivaldi::page::{self, Choice, Control, Kind, Section, set};
 use ivaldi::store::Store;
 use midgard::widget::BannerStatus;
@@ -22,7 +22,7 @@ use midgard_config::niri::{ACCEL_SPEED, AccelProfile, Input as Shared, ScrollMet
 use toml::Value;
 
 use super::form::{self, Form};
-use super::niri::list;
+use super::niri::{after_line, elsewhere, list, unfollowed};
 use super::{Page, clip};
 use crate::notice;
 
@@ -31,10 +31,10 @@ const RULES: &str = "/usr/share/X11/xkb/rules/evdev.lst";
 /// The most of that file that is read. It is about 40 KiB.
 const MOST: u64 = 1024 * 1024;
 
-/// The places of the controls in the form.
-const LAYOUT: usize = 0;
-const DELAY: usize = 4;
-const RATE: usize = 5;
+/// The keys of the controls that get more than the model says.
+const LAYOUT: &str = "keyboard.xkb.layout";
+const DELAY: &str = "keyboard.repeat-delay";
+const RATE: &str = "keyboard.repeat-rate";
 
 /// niri's own repeat delay and rate, where a step from unset starts.
 const REPEAT_DELAY: i64 = 600;
@@ -48,17 +48,28 @@ enum Block {
     Mouse,
 }
 
-/// Controls whose unset says what it does in a block that is set: the place in the form,
-/// the key, the block and the words.
-const UNSET_IN_BLOCK: [(usize, &str, Block, &str); 8] = [
-    (6, "touchpad.tap", Block::Touchpad, OFF),
-    (7, "touchpad.dwt", Block::Touchpad, OFF),
-    (8, "touchpad.natural-scroll", Block::Touchpad, OFF),
-    (10, "touchpad.accel-profile", Block::Touchpad, DEFAULT),
-    (11, "touchpad.scroll-method", Block::Touchpad, DEFAULT),
-    (12, "mouse.natural-scroll", Block::Mouse, OFF),
-    (14, "mouse.accel-profile", Block::Mouse, DEFAULT),
-    (15, "mouse.scroll-method", Block::Mouse, DEFAULT),
+impl Block {
+    /// The name of the block in a niri config, and the start of the keys of its controls.
+    fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Xkb => ("xkb", "keyboard.xkb."),
+            Self::Touchpad => ("touchpad", "touchpad."),
+            Self::Mouse => ("mouse", "mouse."),
+        }
+    }
+}
+
+/// Controls whose unset says what it does in a block that is set: the key, the block and
+/// the words.
+const UNSET_IN_BLOCK: [(&str, Block, &str); 8] = [
+    ("touchpad.tap", Block::Touchpad, OFF),
+    ("touchpad.dwt", Block::Touchpad, OFF),
+    ("touchpad.natural-scroll", Block::Touchpad, OFF),
+    ("touchpad.accel-profile", Block::Touchpad, DEFAULT),
+    ("touchpad.scroll-method", Block::Touchpad, DEFAULT),
+    ("mouse.natural-scroll", Block::Mouse, OFF),
+    ("mouse.accel-profile", Block::Mouse, DEFAULT),
+    ("mouse.scroll-method", Block::Mouse, DEFAULT),
 ];
 const OFF: &str = "Not set (off)";
 const DEFAULT: &str = "Not set (niri's default)";
@@ -99,8 +110,11 @@ impl Input {
                 form.offer_off(index);
             }
         }
-        form.set_step_start(DELAY, Value::Integer(REPEAT_DELAY));
-        form.set_step_start(RATE, Value::Integer(REPEAT_RATE));
+        for (key, start) in [(DELAY, REPEAT_DELAY), (RATE, REPEAT_RATE)] {
+            if let Some(index) = form.index_of(key) {
+                form.set_step_start(index, Value::Integer(start));
+            }
+        }
         let mut page = Self {
             form,
             places: places.clone(),
@@ -115,38 +129,47 @@ impl Input {
     /// Says at each block what niri does with it.
     fn explain(&mut self) {
         let dropped = self.found.as_deref().map(dropped).unwrap_or_default();
-        for (at, block) in [Block::Xkb, Block::Touchpad, Block::Mouse]
-            .into_iter()
-            .enumerate()
-        {
-            let (words, name) = match block {
-                Block::Xkb => (
-                    "niri takes layout, variant and options as one block. Once one of them is \
-                     set here, your niri config's xkb block no longer counts, not even its \
-                     model or file, and without a layout here you get the default one, \
-                     usually us. niri does not check these texts: where no such layout \
-                     exists, it keeps the keymap that it has. The other keyboard settings \
-                     apply one by one.",
-                    "xkb",
-                ),
-                Block::Touchpad => (
-                    "niri takes the touchpad settings as one block. Once one of them is set \
-                     here, your niri config's touchpad block no longer counts, and what is \
-                     not set here is as niri has it by default.",
-                    "touchpad",
-                ),
-                Block::Mouse => (
-                    "niri takes the mouse settings as one block. Once one of them is set \
-                     here, your niri config's mouse block no longer counts, and what is not \
-                     set here is as niri has it by default.",
-                    "mouse",
-                ),
+        let after = self.found.as_deref().map(beating).unwrap_or_default();
+        let file = Midgard::Main.file_name();
+        for block in [Block::Xkb, Block::Touchpad, Block::Mouse] {
+            let (name, prefix) = block.names();
+            let wins = after.iter().any(|setting| setting.block == Some(block));
+            // What Midgard's block does to the user's, unless theirs comes later.
+            let takes_over = if wins {
+                format!(
+                    "After the line that includes {file}, your niri config has a block \
+                     ({name}), which wins over this page."
+                )
+            } else {
+                match block {
+                    Block::Xkb => "Once one of them is set here, your niri config's xkb \
+                         block no longer counts, not even its model or file, and without a \
+                         layout here you get the default one, usually us."
+                        .to_owned(),
+                    Block::Touchpad | Block::Mouse => format!(
+                        "Once one of them is set here, your niri config's {name} block no \
+                         longer counts, and what is not set here is as niri has it by \
+                         default."
+                    ),
+                }
             };
-            let mut help = words.to_owned();
-            if dropped.contains(&block) {
+            let mut help = match block {
+                Block::Xkb => format!(
+                    "niri takes layout, variant and options as one block. {takes_over} niri \
+                     does not check these texts: where no such layout exists, a reload keeps \
+                     the keymap that it has, and at its start niri falls back to the default \
+                     one. The other keyboard settings apply one by one."
+                ),
+                Block::Touchpad | Block::Mouse => {
+                    format!("niri takes the {name} settings as one block. {takes_over}")
+                }
+            };
+            if !wins && dropped.contains(&block) {
                 help.push_str(&format!(" Your niri config has such a block ({name})."));
             }
-            self.form.set_section_help(at, help);
+            if let Some(section) = self.form.section_of(prefix) {
+                self.form.set_section_help(section, help);
+            }
         }
     }
 
@@ -155,7 +178,7 @@ impl Input {
         let Some(table) = self.form.settings().cloned() else {
             return;
         };
-        for (index, key, block, words) in UNSET_IN_BLOCK {
+        for (key, block, words) in UNSET_IN_BLOCK {
             let mut rest = table.clone();
             set(&mut rest, key, None);
             let set_beside =
@@ -167,7 +190,9 @@ impl Input {
                         Block::Mouse => !input.mouse.is_unset(),
                     });
             let label = if set_beside { words } else { "Not set" };
-            self.form.set_unset_label(index, label);
+            if let Some(index) = self.form.index_of(key) {
+                self.form.set_unset_label(index, label);
+            }
         }
     }
 
@@ -243,7 +268,9 @@ impl Page for Input {
                 self.explain();
             }
             Message::Layouts(layouts) => {
-                self.form.set_choices(LAYOUT, Arc::unwrap_or_clone(layouts));
+                if let Some(index) = self.form.index_of(LAYOUT) {
+                    self.form.set_choices(index, Arc::unwrap_or_clone(layouts));
+                }
             }
         }
         Task::none()
@@ -293,39 +320,67 @@ fn dropped(found: &Snapshot) -> Vec<Block> {
     blocks
 }
 
+/// A setting of the user's that wins over one of this page.
+struct Beating {
+    name: String,
+    /// The block of the page that it takes the place of as a whole.
+    block: Option<Block>,
+}
+
+/// The user's settings after the line that includes Midgard's file, where they are ones
+/// that the page offers. niri takes `xkb`, `touchpad` and `mouse` whole, so any such block
+/// wins, and it merges the rest of `keyboard` key by key.
+fn beating(found: &Snapshot) -> Vec<Beating> {
+    let Ok(items) = &found.items else {
+        return Vec::new();
+    };
+    let mut beating = Vec::new();
+    for item in after_line(items) {
+        let Item::Node(input) = item else { continue };
+        if input.name != "input" {
+            continue;
+        }
+        let mut add = |name: String, block| {
+            let name = format!("input: {name}{}", elsewhere(found, input));
+            beating.push(Beating { name, block });
+        };
+        for child in &input.children {
+            match child.name.as_str() {
+                "touchpad" => add(child.name.clone(), Some(Block::Touchpad)),
+                "mouse" => add(child.name.clone(), Some(Block::Mouse)),
+                "keyboard" => {
+                    for key in &child.children {
+                        let block = match key.name.as_str() {
+                            "xkb" => Some(Block::Xkb),
+                            "repeat-delay" | "repeat-rate" | "numlock" => None,
+                            _ => continue,
+                        };
+                        add(format!("keyboard {}", key.name), block);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    beating
+}
+
 /// What to say above the page about `midgard.kdl`, if anything.
 fn message(found: &Snapshot) -> Option<(BannerStatus, String)> {
-    let name = Midgard::Main.file_name();
-    match found.state(Midgard::Main) {
-        State::Included => None,
-        State::NotIncluded => Some((
-            BannerStatus::Warning,
-            format!(
-                "niri does not include {name}, so the settings on this page have no effect. \
-                 The niri page shows the line to add."
-            ),
-        )),
-        State::Misplaced(settings) => {
-            let mut settings = settings.clone();
-            settings.retain(|setting| setting.starts_with("input: "));
-            (!settings.is_empty()).then(|| {
-                let words = format!(
-                    "These settings of your niri config come after the line that includes \
-                     {name} and win over this page: {}. The niri page says where the line \
-                     belongs.",
-                    list(&settings)
-                );
-                (BannerStatus::Warning, words)
-            })
-        }
-        State::Unknown(_) => Some((
-            BannerStatus::Info,
-            format!(
-                "It cannot be told whether niri includes {name}, so these settings may have \
-                 no effect. The niri page says why."
-            ),
-        )),
+    if let Some(message) = unfollowed(found) {
+        return Some(message);
     }
+    let mut names: Vec<_> = beating(found).into_iter().map(|one| one.name).collect();
+    names.dedup();
+    (!names.is_empty()).then(|| {
+        let words = format!(
+            "These settings of your niri config come after the line that includes {} and \
+             win over this page: {}. The niri page says where the line belongs.",
+            Midgard::Main.file_name(),
+            list(&names)
+        );
+        (BannerStatus::Warning, words)
+    })
 }
 
 /// The layouts in an XKB rules list, `us` first. Empty when there is no list.
@@ -390,6 +445,7 @@ fn whole(key: &str, label: &str, help: &str, max: i64, step: i64, unit: &str) ->
         min: Some(0),
         max: Some(max),
         step,
+        step_start: None,
         unit: Some(unit.to_owned()),
     };
     control(key, label, Some(help), kind)
@@ -401,6 +457,7 @@ fn speed(key: &str) -> Control {
         min: Some(*ACCEL_SPEED.start()),
         max: Some(*ACCEL_SPEED.end()),
         step: 0.1,
+        step_start: None,
         unit: None,
     };
     let help = "From -1, the slowest, to 1, the fastest.";
