@@ -7,8 +7,8 @@ use std::fmt;
 use std::fs;
 
 use midgard::theme::{
-    CLASSIC_TOML, Catalog, Geometry, Ground, INDEX_TOML, Mode, ResolveOptions, Terminal, Theme,
-    ThemeFile, Typography, Unit, Warning, rules, schema::Case,
+    CLASSIC_TOML, Catalog, Geometry, Ground, INDEX_TOML, Mode, Motion, ResolveOptions, Terminal,
+    Theme, ThemeFile, Typography, Unit, Warning, rules, schema::Case,
 };
 
 /// The whole key of a value in a theme file, one name after the other. Shown, and given to
@@ -96,6 +96,7 @@ pub struct Written {
     typography: Typography,
     label_case: Case,
     geometry: Geometry,
+    motion: Motion,
 }
 
 impl Written {
@@ -152,6 +153,7 @@ impl Written {
         };
         let (typography, label_case) = (themes[0].typography.clone(), themes[0].motifs.label_case);
         let geometry = themes[0].geometry;
+        let motion = themes[0].motion;
         let warnings = themes.into_iter().flat_map(rules::check);
         Some(Self {
             own,
@@ -162,6 +164,7 @@ impl Written {
             typography,
             label_case,
             geometry,
+            motion,
             file,
         })
     }
@@ -184,6 +187,11 @@ impl Written {
     /// The radii and strokes that the apps draw.
     pub fn geometry(&self) -> &Geometry {
         &self.geometry
+    }
+
+    /// The transitions that the apps play while reduced motion is off.
+    pub fn motion(&self) -> &Motion {
+        &self.motion
     }
 
     pub fn ground(&self, name: &str) -> Option<&Ground> {

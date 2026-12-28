@@ -230,7 +230,7 @@ fn field_menu<'a>(theme: &'a Theme, index: usize, field: &'a Field) -> Element<'
 /// gets the value of the line that is chosen. The arrow keys choose the one before or
 /// after.
 pub fn menu<'a, M: Clone + 'a>(
-    theme: &'a Theme,
+    theme: &Theme,
     offers: &'a [Offer],
     at: Option<usize>,
     other: String,

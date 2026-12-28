@@ -105,6 +105,11 @@ impl Page for Appearance {
             "border",
             "shadow",
             "outline",
+            "motion",
+            "duration",
+            "easing",
+            "travel",
+            "scale",
         ]
     }
 

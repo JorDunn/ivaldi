@@ -26,6 +26,7 @@ use super::*;
 
 mod colors;
 mod editor;
+mod motion;
 mod shapes;
 mod types;
 
