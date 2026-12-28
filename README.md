@@ -9,7 +9,7 @@ changing how the whole desktop looks and behaves.
 
 ## Status
 
-The settings window has six pages of its own so far:
+The settings window has seven pages of its own so far:
 
 - **About**, the page that it opens with, shows the version, the current theme, and the
   choice of mode and reduced motion.
@@ -47,7 +47,14 @@ preset widths gives niri's own three. The page names the settings of your niri c
 win over it: a `layout` block of a monitor or of a named workspace, a window rule that sets
 a column width, and a `layout` setting after the line that includes `midgard.kdl`.
 
-The sixth page, **niri**, shows whether your niri config includes the two files that
+The sixth page, **Key bindings**, lists, adds, changes and removes the bindings in the
+`[key-bindings]` table of `config.toml`. Press the keys or type them as niri writes them,
+such as `Mod+Shift+Slash`, and choose or type one of niri's actions. The same keys cannot be
+saved twice, in any order or spelling, and neither can a key that niri does not know: the
+page asks `niri validate`. It names a binding of your niri config that has the same keys,
+and says which of the two applies. It cannot remove a binding of niri or of your niri config.
+
+The seventh page, **niri**, shows whether your niri config includes the two files that
 Midgard owns: `midgard-outputs.kdl` for the monitors and `midgard.kdl` for everything else.
 niri follows Midgard's settings only then. Where a line is missing or in the wrong place,
 the page says so, names what is on the wrong side of it and shows the line to add, with a
@@ -125,6 +132,7 @@ from the keyboard:
 | Up, Down | Choose another value in the menu that has the focus. A typed value stays in it |
 | Up, Down, then Enter | The same in a menu of the Displays page. Escape goes back |
 | Enter, or leaving the field | Save the text in a field |
+| Escape, Tab | After **Press keys** on the Key bindings page: stop waiting for the keys |
 | Ctrl+F | Go to the search field and select its text |
 
 To add a page, see the top of [`src/pages.rs`](src/pages.rs). A page loads, saves and
