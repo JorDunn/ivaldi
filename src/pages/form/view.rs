@@ -73,7 +73,11 @@ fn control<'a>(
         default.unwrap_or_else(|| unset(&field.control)).to_owned()
     };
     let is_list = matches!(field.control.kind, Kind::List { .. });
+    let is_menu = !field.offers.is_empty();
+    let is_switch = matches!(field.control.kind, Kind::Toggle { .. }) && !is_menu;
     let input: Element<'a, Message> = match &field.control.kind {
+        // A menu, after `Form::offer_off`.
+        Kind::Toggle { .. } if is_menu => sized(theme, menu(theme, index, field)),
         Kind::Toggle { default } => toggle(theme, index, field, *default),
         Kind::Choice { custom, .. } => {
             let other = custom.then(|| input(theme, index, field, "Other value"));
@@ -113,8 +117,7 @@ fn control<'a>(
     };
     // Toggles and lists have no other way back to unset. The place before the control is
     // always there, because iced knows the control by its place.
-    let resets = (is_list || matches!(field.control.kind, Kind::Toggle { .. }))
-        && matches!(field.reading, Reading::Fits(_));
+    let resets = (is_list || is_switch) && matches!(field.reading, Reading::Fits(_));
     let line = row![
         reset(theme, index, resets),
         container(input).id(field.id.clone()),
@@ -286,7 +289,7 @@ fn stepper<'a>(
     unit: Option<&'a str>,
 ) -> Element<'a, Message> {
     let step = |up| {
-        let next = field.control.stepped(&field.reading, up);
+        let next = field.stepped(up);
         next.map(|_| Message::Step(index, up))
     };
     let line = row![input(theme, index, field, placeholder)]

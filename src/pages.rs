@@ -19,8 +19,11 @@ mod about;
 mod appearance;
 mod broken;
 mod form;
+mod input;
 mod niri;
 
+#[cfg(test)]
+pub(crate) use input::Input;
 use std::any::Any;
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -41,6 +44,7 @@ pub fn registry(store: &Store, places: &Places) -> Vec<Entry> {
     vec![
         entry(about::About::new(store)),
         entry(appearance::Appearance::new(store)),
+        entry(input::Input::new(store, places)),
         entry(niri::Niri::new(places)),
     ]
 }

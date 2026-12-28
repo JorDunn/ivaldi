@@ -395,8 +395,12 @@ impl App {
         .width(Fill)
         .height(Fill)
         .style(style::scrollable::rest(theme, CHROME));
+        // For a control that the pointer scrolled out of view and a key then uses: without
+        // this, what it opens is never drawn and the focus can be lost. `scroll_into_view`
+        // still runs after the focus moves, and agrees with it.
+        let page = widget::keep_focus_in_view(page);
         // The key gives each page widget state of its own, such as how far it is scrolled.
-        keyed_column([(index, page.into())])
+        keyed_column([(index, page)])
             .width(Fill)
             .height(Fill)
             .into()

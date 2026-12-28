@@ -12,11 +12,12 @@ use iced::widget::{Space, column, container, row};
 use iced::{Center, Element, Fill, Subscription, Task, clipboard};
 use ivaldi::niri::{self, Midgard, Places, Snapshot, State};
 use midgard::convert::mono_font;
-use midgard::widget::{self, Banner, BannerStatus, text};
+use midgard::widget::{self, BannerStatus, text};
 use midgard::{Chrome, Icon, Theme, style};
 
 use super::{Page, clip};
 use crate::focus::focusable;
+use crate::notice::banner;
 
 const CHROME: Chrome = Chrome::Window;
 
@@ -205,7 +206,7 @@ fn message(file: Midgard, state: Option<&State>) -> (BannerStatus, String) {
 }
 
 /// The names, cut where there are many or long ones.
-fn list(settings: &[String]) -> String {
+pub(super) fn list(settings: &[String]) -> String {
     let shown = settings.iter().take(NAMED);
     let shown: Vec<_> = shown.map(|setting| clip(setting, NAME)).collect();
     let mut names = shown.join(", ");
@@ -230,17 +231,6 @@ fn place(file: Midgard, state: Option<&State>, config: &str) -> String {
         }
         _ => format!("The line, which belongs at the {end} of {config}, {rule}:"),
     }
-}
-
-/// A message without buttons, so it takes no focus.
-fn banner<'a>(theme: &Theme, status: BannerStatus, words: String) -> Element<'a, Message> {
-    let banner = Banner {
-        status,
-        text: words.into(),
-        action: None,
-        on_dismiss: None,
-    };
-    widget::banner(theme, CHROME, banner)
 }
 
 /// A quiet line that also breaks inside a word that is too long for it, such as a path.

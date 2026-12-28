@@ -38,6 +38,8 @@ struct Field {
     /// What a `choice` offers, in the order of the list. The first one is "unset".
     offers: Vec<Offer>,
     reading: Reading,
+    /// Where a step starts while the key is unset.
+    start: Option<Value>,
     /// What a `list` shows.
     entries: Vec<ListEntry>,
     /// The places in `choices` of the values that a `list` does not have.
@@ -105,21 +107,81 @@ pub enum Message {
 
 impl Form {
     /// `place` tells this page apart from the other pages of page files.
-    pub fn new(store: &Store, mut model: page::Page, place: usize) -> Self {
+    pub fn new(store: &Store, model: page::Page, place: usize) -> Self {
+        Self::with_id(store, model, &format!("form-{place}"))
+    }
+
+    /// As [`Form::new`], with widget ids that start with `id`, which no other page's do.
+    pub(super) fn with_id(store: &Store, mut model: page::Page, id: &str) -> Self {
         model.title = clip(&model.title, TITLE);
         let controls = model.sections.iter().flat_map(|section| &section.controls);
         Self {
             fields: controls
                 .cloned()
                 .enumerate()
-                .map(|(index, control)| {
-                    Field::new(format!("form-{place}-control-{index}"), control)
-                })
+                .map(|(index, control)| Field::new(format!("{id}-control-{index}"), control))
                 .collect(),
             table: store.table(&model.table),
             model,
             failed: 0,
         }
+    }
+
+    /// The lines of the menu at `index`, and the one that is chosen.
+    #[cfg(test)]
+    pub(super) fn menu(&self, index: usize) -> (Vec<&str>, Option<&str>) {
+        let field = &self.fields[index];
+        let labels = field.offers.iter().map(|offer| offer.label.as_str());
+        let chosen = field.offer().map(|at| field.offers[at].label.as_str());
+        (labels.collect(), chosen)
+    }
+
+    /// The page's table, as the controls show it.
+    pub(super) fn settings(&self) -> Option<&toml::Table> {
+        self.table.value()
+    }
+
+    /// Draws the `toggle` at `index` as a menu of unset, on and off, for a key whose app
+    /// does not treat unset as `false`.
+    pub(super) fn offer_off(&mut self, index: usize) {
+        let field = &mut self.fields[index];
+        let offer = |value: Option<bool>, label: &str| Offer {
+            value: value.map(Value::Boolean),
+            label: label.to_owned(),
+        };
+        field.offers = vec![
+            offer(None, unset(&field.control)),
+            offer(Some(true), "On"),
+            offer(Some(false), "Off"),
+        ];
+    }
+
+    /// Where a step starts for the number at `index` while it is unset, so that the first
+    /// step is next to what the app does then. The field still shows as unset.
+    pub(super) fn set_step_start(&mut self, index: usize, start: Value) {
+        self.fields[index].start = Some(start);
+    }
+
+    /// What the menu at `index` says for a key that is not set.
+    pub(super) fn set_unset_label(&mut self, index: usize, label: &str) {
+        if let Some(offer) = self.fields[index].offers.first_mut() {
+            label.clone_into(&mut offer.label);
+        }
+    }
+
+    /// The choices of the `choice` at `index`, when they are known after the page is made.
+    pub(super) fn set_choices(&mut self, index: usize, new: Vec<page::Choice>) {
+        let field = &mut self.fields[index];
+        let Kind::Choice { choices, .. } = &mut field.control.kind else {
+            return;
+        };
+        *choices = new;
+        field.offers = offers(&field.control);
+    }
+
+    /// The words under the title of the section at `section`.
+    pub(super) fn set_section_help(&mut self, section: usize, help: String) {
+        self.model.sections[section].help = Some(help);
     }
 
     /// Reads all controls again, after the table changed.
@@ -287,7 +349,7 @@ impl Page for Form {
             Message::Commit(index) => return self.commit(index),
             Message::Step(index, up) => {
                 let field = &self.fields[index];
-                if let Some(value) = field.control.stepped(&field.reading, up) {
+                if let Some(value) = field.stepped(up) {
                     return self.save(index, Some(value));
                 }
             }
@@ -355,35 +417,27 @@ impl Page for Form {
 
 impl Field {
     fn new(id: String, control: Control) -> Self {
-        let mut offers = Vec::new();
-        if let Kind::Choice {
-            choices, default, ..
-        } = &control.kind
-        {
-            let label = match default {
-                Some(default) => {
-                    let choice = choices.iter().find(|choice| choice.value == *default);
-                    let label = choice.map_or(default, |choice| &choice.label);
-                    format!("Default ({label})")
-                }
-                None => unset(&control).to_owned(),
-            };
-            offers.push(Offer { value: None, label });
-            offers.extend(choices.iter().map(|choice| Offer {
-                value: Some(Value::String(choice.value.clone())),
-                label: choice.label.clone(),
-            }));
-        }
         Self {
+            offers: offers(&control),
             id,
             control,
-            offers,
             reading: Reading::Unset,
+            start: None,
             entries: Vec::new(),
             others: Vec::new(),
             draft: None,
             trouble: None,
             unsaved: false,
+        }
+    }
+
+    /// The number one step from the one that is shown, or from where the steps start.
+    fn stepped(&self, up: bool) -> Option<Value> {
+        match (&self.reading, &self.start) {
+            (Reading::Unset, Some(start)) => {
+                self.control.stepped(&Reading::Fits(start.clone()), up)
+            }
+            _ => self.control.stepped(&self.reading, up),
         }
     }
 
@@ -453,6 +507,30 @@ impl Field {
             clip(&page::shown(value), 60)
         ))
     }
+}
+
+/// The menu of a `choice`. Empty for every other control.
+fn offers(control: &Control) -> Vec<Offer> {
+    let mut offers = Vec::new();
+    if let Kind::Choice {
+        choices, default, ..
+    } = &control.kind
+    {
+        let label = match default {
+            Some(default) => {
+                let choice = choices.iter().find(|choice| choice.value == *default);
+                let label = choice.map_or(default, |choice| &choice.label);
+                format!("Default ({label})")
+            }
+            None => unset(control).to_owned(),
+        };
+        offers.push(Offer { value: None, label });
+        offers.extend(choices.iter().map(|choice| Offer {
+            value: Some(Value::String(choice.value.clone())),
+            label: choice.label.clone(),
+        }));
+    }
+    offers
 }
 
 /// What to say for a key that is not set.
