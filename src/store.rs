@@ -106,7 +106,7 @@ use iced::futures::executor::block_on;
 use iced::futures::{SinkExt, Stream};
 use iced::{Subscription, Task, stream};
 use midgard::live::system;
-use midgard::theme::{Preference, Selection};
+use midgard::theme::Selection;
 use midgard_config::{Config, ConfigError, Edit};
 use serde::de::DeserializeOwned;
 
@@ -294,11 +294,7 @@ fn write_color_schemes(queue: &mpsc::Receiver<Scheme>, write: &ColorScheme) {
         let mut done = Vec::new();
         for job in std::iter::once(first).chain(queue.try_iter()) {
             match job {
-                // `auto` writes nothing, so it does not take the place of a mode that waits.
-                Scheme::Write(next) if next.mode != Preference::Auto || newest.is_none() => {
-                    newest = Some(next);
-                }
-                Scheme::Write(_) => {}
+                Scheme::Write(next) => newest = Some(next),
                 Scheme::Done(answer) => done.push(answer),
             }
         }
