@@ -5,8 +5,8 @@
 //!
 //! - [`Store::table`]: one table of the shared `config.toml`, as the page's own type.
 //! - [`Store::selection`]: the theme, the mode and the motion setting in `theme.toml`.
-//! - [`Store::themes`]: the installed themes. [`Followed::create`] and [`Followed::rename`]
-//!   save the user's own theme files, on the same thread and in the same order.
+//! - [`Store::themes`]: the installed themes. [`Followed::create`],
+//!   [`Followed::rename`] and [`Followed::change`] save the user's own theme files, on the same thread and in the same order.
 //!
 //! `midgard-config` and `midgard-theme` decide where the files are and how they are
 //! changed. Nothing here knows a path.
@@ -89,6 +89,7 @@ mod file;
 #[cfg(test)]
 mod tests;
 mod themes;
+mod written;
 
 use std::error::Error as StdError;
 use std::fmt;
@@ -111,6 +112,7 @@ use serde::de::DeserializeOwned;
 
 use file::Files;
 pub use file::{Choice, File, Installed, Looks, Source, Table, Themes};
+pub use written::{From, Key, Written};
 
 /// The user's settings files, and the thread that reads and saves them.
 ///
@@ -453,6 +455,11 @@ impl<F: File> Followed<F> {
     /// with the file goes away when the file is mended.
     pub fn error(&self) -> Option<&Error> {
         self.failed.as_ref().or(self.error.as_ref())
+    }
+
+    /// Whether a save that the page asked for has not answered yet.
+    pub fn is_saving(&self) -> bool {
+        self.saving > 0
     }
 
     /// The user has read the message. A problem with the file that was behind a failed

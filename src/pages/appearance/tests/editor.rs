@@ -4,11 +4,12 @@ use std::os::unix::fs::symlink;
 use std::process::Command;
 use std::{env, thread};
 
-use iced::advanced::widget::operation::{TextInput, focusable, text_input};
+use iced::advanced::widget::operation::{Focusable, TextInput, focusable, text_input};
 use ivaldi::store::Source;
 use midgard::theme::{Catalog, ResolveOptions};
 
 use super::*;
+use crate::pages::appearance::editor;
 
 /// The id of the field for the theme's name.
 const FIELD: &str = "theme-name";
@@ -19,7 +20,7 @@ const DIR: &str = "IVALDI_TEST_DIR";
 /// Runs `test` in a process of its own, whose environment names only folders in a new
 /// settings folder. The library's theme writer finds the data folders through the
 /// environment, so without this it would read the themes of the machine.
-fn isolated(test: impl FnOnce(&Path)) {
+pub(super) fn isolated(test: impl FnOnce(&Path)) {
     if let Some(dir) = env::var_os(DIR) {
         return test(Path::new(&dir));
     }
@@ -45,7 +46,7 @@ fn isolated(test: impl FnOnce(&Path)) {
     );
 }
 
-fn at(dir: &Path, files: &[(&str, &str)]) -> Open {
+pub(super) fn at(dir: &Path, files: &[(&str, &str)]) -> Open {
     let path = dir.to_owned();
     Open::over(Folder { path, _made: None }, files)
 }
@@ -138,7 +139,7 @@ fn user_themes(open: &Open) -> Vec<String> {
     names
 }
 
-fn user_theme(open: &Open, id: &str) -> String {
+pub(super) fn user_theme(open: &Open, id: &str) -> String {
     let file = open.dir.path().join(format!("themes/{id}.toml"));
     fs::read_to_string(file).unwrap()
 }
@@ -173,7 +174,7 @@ fn field(open: &Open) -> Option<String> {
 /// Types `name` in place of what the field holds. The page gets each step, as from a
 /// keyboard.
 #[track_caller]
-fn retype(open: &mut Open, name: &str) {
+pub(super) fn retype(open: &mut Open, name: &str) {
     let theme = Theme::classic(Mode::Dark);
     let messages = {
         let mut renderer = software();
@@ -223,7 +224,7 @@ fn save_name(open: &mut Open) {
     open.until("the name", |page| !page.editor.saving());
 }
 
-fn choose(id: &str) -> String {
+pub(super) fn choose(id: &str) -> String {
     format!("# mine\ntheme = \"{id}\"\nmode = \"light\"\n")
 }
 
@@ -543,6 +544,26 @@ fn a_theme_that_cannot_be_used_is_not_offered_for_a_copy() {
 }
 
 #[test]
+fn typing_while_the_theme_cannot_be_used_leaves_the_name_alone() {
+    let choice = choose("mine");
+    let mut open = Open::new(&[("themes/mine.toml", MINE), ("theme.toml", &choice)]);
+    retype(&mut open, "Evening");
+    let file = open.dir.path().join("themes/mine.toml");
+    fs::write(&file, "schema = [\n").unwrap();
+    open.until("broken", |page| {
+        let themes = page.themes.value().unwrap();
+        themes.iter().any(|theme| theme.looks.is_err())
+    });
+    retype(&mut open, "q");
+    fs::write(&file, MINE).unwrap();
+    open.until("mended", |page| {
+        let themes = page.themes.value().unwrap();
+        themes.iter().all(|theme| theme.looks.is_ok())
+    });
+    assert_eq!(field(&open), Some("Evening".to_owned()));
+}
+
+#[test]
 fn a_second_press_makes_no_second_copy() {
     isolated(|dir| {
         let mut open = at(dir, &[]);
@@ -598,20 +619,52 @@ fn the_field_for_the_name_has_room_in_the_narrowest_window() {
 
 /// The window's widget state from one look at the page to the next, so that a test sees
 /// where the keyboard focus is after the page has changed.
-struct Keyboard {
+pub(super) struct Keyboard {
     renderer: iced::Renderer,
     cache: Cache,
+    size: Size,
 }
 
 impl Keyboard {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             renderer: software(),
             cache: Cache::default(),
+            size: ROOM,
         }
     }
 
-    fn with<T>(
+    pub(super) fn sized(size: Size) -> Self {
+        Self {
+            size,
+            ..Self::new()
+        }
+    }
+
+    /// Whether the focus is in the row of this color.
+    pub(super) fn in_row(&mut self, open: &Open, path: &str) -> bool {
+        let control = self.focused(open);
+        let theme = Theme::classic(Mode::Dark);
+        let view = open.page.view(&theme);
+        let mut ui = simulator::Simulator::with_size(iced::Settings::default(), self.size, view);
+        let row = ui.find(Id::from(format!("theme-color:{path}")));
+        row.is_ok_and(|row| row.bounds().contains(control.center()))
+    }
+
+    /// Draws the page once, as the window does after the page has changed.
+    pub(super) fn look(&mut self, open: &mut Open) {
+        let redraw = Input::Window(window::Event::RedrawRequested(Instant::now()));
+        self.events(open, &[redraw]);
+    }
+
+    /// Presses `key`, which need not send anything to the page.
+    pub(super) fn key(&mut self, open: &mut Open, key: Named) {
+        let events: Vec<_> = simulator::tap_key(key, None).collect();
+        self.events(open, &events);
+        self.look(open);
+    }
+
+    pub(super) fn with<T>(
         &mut self,
         open: &Open,
         look: impl FnOnce(
@@ -621,27 +674,60 @@ impl Keyboard {
     ) -> T {
         let theme = Theme::classic(Mode::Dark);
         let cache = std::mem::take(&mut self.cache);
-        let mut ui = UserInterface::build(open.page.view(&theme), ROOM, cache, &mut self.renderer);
+        let mut ui =
+            UserInterface::build(open.page.view(&theme), self.size, cache, &mut self.renderer);
         let found = look(&mut ui, &mut self.renderer);
         self.cache = ui.into_cache();
         found
     }
 
     /// Presses Tab `stops` times.
-    fn tab(&mut self, open: &Open, stops: usize) {
+    pub(super) fn tab(&mut self, open: &Open, stops: usize) {
         self.with(open, |ui, renderer| focus(ui, renderer, stops));
     }
 
-    fn shift_tab(&mut self, open: &Open) {
+    pub(super) fn shift_tab(&mut self, open: &Open) {
         self.with(open, |ui, renderer| {
             let back = focusable::focus_previous::<()>();
             run(ui, renderer, Box::new(back));
         });
     }
 
+    /// Which control has the focus: its place among the stops of the Tab key, from 0. A
+    /// test that asks whether the focus stayed compares this, and not where the control is:
+    /// the size of a control follows its text, and the fonts of the machine.
+    #[track_caller]
+    pub(super) fn stop(&mut self, open: &Open) -> usize {
+        #[derive(Default)]
+        struct Stop {
+            passed: usize,
+            found: Option<usize>,
+        }
+        impl Operation for Stop {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+
+            fn focusable(
+                &mut self,
+                _id: Option<&Id>,
+                _bounds: Rectangle,
+                state: &mut dyn Focusable,
+            ) {
+                if state.is_focused() {
+                    self.found = Some(self.passed);
+                }
+                self.passed += 1;
+            }
+        }
+        let mut stop = Stop::default();
+        self.with(open, |ui, renderer| ui.operate(renderer, &mut stop));
+        stop.found.expect("no control has the focus")
+    }
+
     /// Where the control with the focus is.
     #[track_caller]
-    fn focused(&mut self, open: &Open) -> Rectangle {
+    pub(super) fn focused(&mut self, open: &Open) -> Rectangle {
         let found = self.with(open, |ui, renderer| {
             let mut find = Focused(None);
             ui.operate(renderer, &mut find);
@@ -653,12 +739,18 @@ impl Keyboard {
     /// Presses `key`, and gives the messages of that to the page. What they do to the
     /// widgets is done at once; a save answers when the test waits for it.
     #[track_caller]
-    fn press(&mut self, open: &mut Open, key: Named) {
+    pub(super) fn press(&mut self, open: &mut Open, key: Named) {
         let events: Vec<_> = simulator::tap_key(key, None).collect();
+        assert!(self.events(open, &events) > 0, "the key did nothing");
+    }
+
+    /// Gives `events` to the page's widgets, and their messages to the page. Returns how
+    /// many messages there were.
+    fn events(&mut self, open: &mut Open, events: &[Input]) -> usize {
         let messages = self.with(open, |ui, renderer| {
             let mut messages = Vec::new();
             let _ = ui.update(
-                &events,
+                events,
                 mouse::Cursor::Unavailable,
                 renderer,
                 &mut clipboard::Null,
@@ -666,9 +758,14 @@ impl Keyboard {
             );
             messages
         });
-        assert!(!messages.is_empty(), "the key did nothing");
+        let count = messages.len();
         for message in messages {
-            if matches!(message, Message::Dismiss) {
+            let moves_focus = matches!(
+                message,
+                Message::Dismiss
+                    | Message::Editor(editor::Message::DismissFailure | editor::Message::Lost)
+            );
+            if moves_focus {
                 // One action at a time: the stream waits for each operation to be done.
                 let task = open.page.update(message);
                 let Some(mut actions) = task::into_stream(task) else {
@@ -683,6 +780,7 @@ impl Keyboard {
                 open.update(message);
             }
         }
+        count
     }
 
     /// Whether the focus is on the button that reads `label`.
