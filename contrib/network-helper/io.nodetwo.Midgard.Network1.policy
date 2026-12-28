@@ -3,7 +3,7 @@
   "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
   <vendor>Midgard</vendor>
-  <vendor_url>https://github.com/JorDunn/ivaldi</vendor_url>
+  <vendor_url>https://github.com/MidgardDesktop/ivaldi</vendor_url>
 
   <action id="io.nodetwo.Midgard.Network1.read">
     <description>Read Midgard's network settings</description>

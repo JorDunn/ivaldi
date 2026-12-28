@@ -2,7 +2,7 @@
 # it is idle. docs/NETWORK-HELPER.md explains each setting.
 [Unit]
 Description=Save network settings for the Midgard desktop
-Documentation=https://github.com/JorDunn/ivaldi/blob/main/docs/NETWORK-HELPER.md
+Documentation=https://github.com/MidgardDesktop/ivaldi/blob/main/docs/NETWORK-HELPER.md
 # The service exits and starts often by design: after each WireGuard key it got, and after
 # each idle minute. With a limit, a start could be refused to everyone.
 StartLimitIntervalSec=0

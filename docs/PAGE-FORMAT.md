@@ -291,7 +291,7 @@ the Midgard config folder, because they are app data and not settings.
 
 **The name** is `<function>.toml`. It says what the app does and not what it is called, as
 in libmidgard's
-[NAMING.md](https://github.com/JorDunn/libmidgard/blob/main/docs/NAMING.md), and is normally
+[NAMING.md](https://github.com/MidgardDesktop/libmidgard/blob/main/docs/NAMING.md), and is normally
 the same as `table`: the panel ships `panel.toml`. It has only lowercase ASCII letters,
 digits and `-` before `.toml`. Files with other names and files in subfolders are ignored.
 

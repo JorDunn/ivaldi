@@ -4,7 +4,7 @@ name = "ivaldi"
 version = "0.1.0-dev"
 edition = "2024"
 description = "Customize the Midgard desktop"
-repository = "https://github.com/JorDunn/ivaldi"
+repository = "https://github.com/MidgardDesktop/ivaldi"
 license = "MIT OR Apache-2.0"
 publish = false
 # The workspace has a second program, so `cargo run` needs to know which one is meant.
@@ -34,8 +34,8 @@ iced = { version = "0.14", default-features = false, features = [
 # it. Without `derive`: only the syntax tree is used.
 knuffel = { version = "3.2", default-features = false }
 # The crates of libmidgard are all on one tag. `tag` and `version` move together.
-libmidgard = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0", features = ["live"] }
-midgard-config = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0", features = ["watch", "write"] }
+libmidgard = { git = "https://github.com/MidgardDesktop/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0", features = ["live"] }
+midgard-config = { git = "https://github.com/MidgardDesktop/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0", features = ["watch", "write"] }
 # The types of niri's IPC, for the list of monitors. They follow niri's version and not
 # Rust's rules for versions, so its documentation asks for an exact one. The licence is
 # GPL-3.0-or-later, as in the other Midgard apps that use it: this source stays under its own
