@@ -13,17 +13,16 @@ use iced::widget::{Column, Space, column, container, row, slider};
 use iced::{Center, Element, Fill};
 use ivaldi::store::{Error, Key, Written};
 use midgard::fonts::FontFamilies;
-use midgard::theme::TypeRole;
 use midgard::theme::schema::{Case, FamilyRole};
+use midgard::theme::{MAX_TEXT_SIZE, TypeRole};
 use midgard::widget::text::TextTier;
 use midgard::widget::{self, SettingsRow, text};
 use midgard::{Theme, style};
 use toml::Value;
 
 use super::super::{CHROME, segments};
-use super::colors::{FAILURE, Row, origin};
 use super::values::Values;
-use super::{Message, words};
+use super::{FAILURE, Message, Row, origin, words};
 use crate::focus::focusable;
 use crate::notice;
 
@@ -63,11 +62,12 @@ struct Range {
 fn range(key: &Key) -> Option<Range> {
     let names: Vec<&str> = key.names().collect();
     let range = |min, max, step| Some(Range { min, max, step });
+    let largest = f64::from(MAX_TEXT_SIZE);
     match names.as_slice() {
-        // The library refuses a size under 1 and over 200.
-        ["type", "bar", "size"] => range(BAR_FLOOR, 200.0, 0.5),
+        // The library refuses a size under 1 and over `MAX_TEXT_SIZE`.
+        ["type", "bar", "size"] => range(BAR_FLOOR, largest, 0.5),
         ["type", "metrics", "line_height"] => range(0.5, 3.0, 0.05),
-        ["type", _, "size"] => range(1.0, 200.0, 0.5),
+        ["type", _, "size"] => range(1.0, largest, 0.5),
         ["type", _, "weight"] => range(100.0, 900.0, 100.0),
         ["type", _, "tracking"] => range(-0.2, 0.5, 0.005),
         _ => None,

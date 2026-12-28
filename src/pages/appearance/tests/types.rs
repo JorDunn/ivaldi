@@ -206,7 +206,7 @@ fn a_failed_save_shows_at_its_row_and_the_value_goes_back() {
         assert_row(&open, path, &["13.5 px", &error]);
         assert!(!row(&open, path).contains("20 px"));
         assert!(
-            texts(&open, "theme-color-failure")
+            texts(&open, "theme-value-failure")
                 .unwrap()
                 .contains(&error)
         );
@@ -337,5 +337,65 @@ fn closing_a_failure_puts_the_focus_on_its_control() {
         keys.press(&mut open, Named::Enter);
         assert!(open.page.themes.error().is_none());
         assert_eq!(keys.stop(&open), slider);
+    });
+}
+
+#[test]
+fn opening_the_page_reads_the_installed_fonts_once() {
+    let mut open = Open::new(&[]);
+    let first = Page::opened(&mut open.page);
+    assert_eq!(first.units(), 1, "nothing reads the fonts");
+    let mut actions = task::into_stream(first).expect("a task");
+    let read = loop {
+        match block_on(actions.next()).expect("the fonts are never given") {
+            Action::Output(message) => break message,
+            _ => continue,
+        }
+    };
+    assert!(
+        matches!(read, Message::Editor(editor::Message::Fonts(_))),
+        "{read:?}"
+    );
+    open.update(read);
+    assert_eq!(Page::opened(&mut open.page).units(), 0, "read again");
+}
+
+#[test]
+fn the_search_finds_the_page_by_the_words_for_type() {
+    let open = Open::new(&[]);
+    let keywords = Page::keywords(&open.page);
+    for word in ["font", "type", "size", "weight"] {
+        assert!(keywords.contains(&word), "{word}: {keywords:?}");
+    }
+}
+
+#[test]
+fn closing_a_failure_of_a_row_that_is_not_shown_leaves_the_focus_alone() {
+    isolated(|dir| {
+        let mut open = mine(dir);
+        let file = dir.join("themes/mine.toml");
+        fs::set_permissions(&file, Permissions::from_mode(0o400)).unwrap();
+        // A type role, and a section of colors, each closed after its save failed.
+        let toggles = [
+            ("type.body.size", toml::Value::from(20), {
+                editor::Message::ToggleRole(TypeRole::Body)
+            }),
+            ("grounds.light.surface.base", "#abcdef".into(), {
+                editor::Message::Toggle(editor::Section::Ground("light".to_owned()))
+            }),
+        ];
+        for (path, value, toggle) in toggles {
+            send(&mut open, toggle.clone());
+            choose_value(&mut open, path, value);
+            saved(&mut open);
+            assert!(open.page.themes.error().is_some(), "{path}");
+            send(&mut open, toggle);
+            let task = open
+                .page
+                .update(Message::Editor(editor::Message::DismissFailure));
+            assert!(open.page.themes.error().is_none(), "{path}");
+            // A task that looks for the row would take the focus from every control.
+            assert_eq!(task.units(), 0, "{path}");
+        }
     });
 }

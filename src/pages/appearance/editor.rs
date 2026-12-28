@@ -11,7 +11,9 @@
 //! the rows for the name, and only for [`Target::Own`]: that is the one file that may be
 //! changed. [`values`] is what they share: the value that a control shows, when it is saved
 //! through [`Followed::change`], how it is reset, and where a failed save shows.
-//! [`colors`] is the first of them, and [`types`] the one for fonts and type sizes.
+//! [`colors`] is the first of them, and [`types`] the one for fonts and type sizes. What a
+//! row of either knows ([`Row`]), says about where its value comes from ([`origin`]) and
+//! marks a failed save with ([`FAILURE`]) is here too.
 //!
 //! iced knows the control with the focus by its place. So the section has its controls and
 //! texts in the same places in every state: see [`Editor::view`].
@@ -26,13 +28,14 @@ use iced::widget::Id;
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{Column, Space, column, container, text_input};
 use iced::{Element, Fill, Task};
-use ivaldi::store::{Choice, Event, Followed, Installed, Key, Source, Themes, Written};
+use ivaldi::store::{Choice, Event, Followed, From, Installed, Key, Source, Themes, Written};
 use midgard::convert::ui_font;
 use midgard::fonts::FontFamilies;
 use midgard::theme::{Mode, PADDINGS, Selection, TypeRole};
 use midgard::widget::text::TextTier;
 use midgard::widget::{self, text};
 use midgard::{Theme, style};
+use toml::Value;
 
 pub use self::colors::Section;
 use self::values::Values;
@@ -43,6 +46,8 @@ use crate::focus::{focus_in, focusable, on_vanish, restore, reveal};
 const FIELD: &str = "theme-name";
 /// The id of the part of the section with the name.
 const NAME: &str = "theme-name-part";
+/// The id of the message about a failed save.
+const FAILURE: &str = "theme-value-failure";
 
 #[derive(Default)]
 pub struct Editor {
@@ -85,7 +90,7 @@ pub enum Message {
     Set {
         theme: String,
         key: Key,
-        value: toml::Value,
+        value: Value,
     },
     /// Take the value out of the user's file.
     Reset {
@@ -118,8 +123,47 @@ fn written<'a>(themes: &'a Followed<Themes>, id: &str) -> Option<&'a Written> {
     installed.written.as_deref()
 }
 
+/// What a row needs to know about its value.
+struct Row {
+    key: Key,
+    /// Whether the user's file writes the key.
+    in_file: bool,
+    /// What the apps draw.
+    drawn: Value,
+    /// Whether the theme still loads without what the user's file writes for the key.
+    resettable: bool,
+}
+
+/// Where the value in force comes from, in words.
+fn origin(written: &Written, key: &Key, mine: Option<bool>, has_default: bool) -> String {
+    let (from, value) = written.source(key);
+    let palette = value
+        .and_then(Value::as_str)
+        .filter(|value| value.starts_with('@'))
+        .map(|name| format!(", the palette color {name}"));
+    let from = match (mine, from) {
+        // What waits to be saved.
+        (Some(true), _) => return "Set in your theme".to_owned(),
+        (_, From::Own) => "Set in your theme".to_owned(),
+        (_, From::Base(base)) => format!("From {base}"),
+        (_, From::Ground { ground, base: None }) => {
+            format!("From the ground {ground} in your theme")
+        }
+        (
+            _,
+            From::Ground {
+                ground,
+                base: Some(base),
+            },
+        ) => format!("From the ground {ground} of {base}"),
+        (_, From::Derived) if has_default => "Midgard's own value".to_owned(),
+        (_, From::Derived) => "Worked out from other colors".to_owned(),
+    };
+    from + palette.as_deref().unwrap_or_default()
+}
+
 /// What the row of `key` knows, whichever editor has it.
-fn row_of(written: &Written, key: &Key) -> Option<colors::Row> {
+fn row_of(written: &Written, key: &Key) -> Option<Row> {
     colors::row_of(written, key).or_else(|| types::row_of(written, key))
 }
 
@@ -293,14 +337,15 @@ impl Editor {
                 let saved = matches!(message, values::Message::Saved(..));
                 let task = self.values.update(message, themes).map(Message::Values);
                 if saved && themes.error().is_some() {
-                    return Task::batch([task, reveal(colors::FAILURE)]);
+                    return Task::batch([task, reveal(FAILURE)]);
                 }
                 return task;
             }
             Message::DismissFailure => {
                 let chosen = selection.value().map(|chosen| chosen.theme.as_str());
+                // Only a row that is on the page can take the focus.
                 let at = chosen
-                    .and_then(|chosen| self.values.failed(chosen, themes))
+                    .and_then(|chosen| self.failure_at(chosen, themes))
                     .map(|key| {
                         if types::is_type(key) {
                             Id::from(types::row_id(key))

@@ -608,7 +608,7 @@ fn a_failed_save_shows_at_its_row_and_the_color_goes_back() {
         assert_row(&open, path, &["#FFFFFF", &error]);
         assert!(!row(&open, path).contains("#ABCDEF"));
         // Once, not also at the top of the page.
-        let all = texts(&open, "theme-color-failure").unwrap();
+        let all = texts(&open, "theme-value-failure").unwrap();
         assert!(all.contains(&error), "{all}");
         let theme = Theme::classic(Mode::Dark);
         let mut ui = simulator::Simulator::with_size(
@@ -616,7 +616,7 @@ fn a_failed_save_shows_at_its_row_and_the_color_goes_back() {
             TALL,
             open.page.view(&theme),
         );
-        let at_row = ui.find(Id::new("theme-color-failure")).unwrap().bounds();
+        let at_row = ui.find(Id::new("theme-value-failure")).unwrap().bounds();
         let first = ui.find(error.as_str()).unwrap().bounds();
         assert!(
             at_row.contains(first.center()),
@@ -970,7 +970,7 @@ fn a_failed_save_of_a_stop_is_at_the_first_of_the_three() {
         assert!(open.store.finish(LIMIT));
         open.until("the name", |page| !page.editor.saving());
         assert!(open.page.themes.error().is_some());
-        assert_eq!(texts(&open, "theme-color-failure"), None);
+        assert_eq!(texts(&open, "theme-value-failure"), None);
     });
 }
 
@@ -1001,7 +1001,7 @@ fn a_failed_save_is_scrolled_into_view() {
         }
 
         fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
-            if id == Some(&Id::new("theme-color-failure")) {
+            if id == Some(&Id::new("theme-value-failure")) {
                 self.note = Some(bounds);
             }
         }
@@ -1127,7 +1127,7 @@ fn a_failed_save_is_not_shown_at_the_rows_of_another_theme() {
         saved(&mut open);
         let error = open.page.themes.error().unwrap().to_string();
         assert!(!row(&open, "grounds.light.surface.base").contains(&error));
-        assert_eq!(texts(&open, "theme-color-failure"), None);
+        assert_eq!(texts(&open, "theme-value-failure"), None);
         // Still said, at the top of the page.
         assert!(open.shows(&error));
     });
