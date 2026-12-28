@@ -95,7 +95,19 @@ each ground the shadow and outline of popovers, overlays and windows. A radius s
 64, and one more step is 999, which gives a pill. A shadow is **None**, or a color, offset and
 blur, and **Reset** takes back all of it. The focus ring and the border of the focused window
 stay at 2 or more. A shadow that your file writes under a table header of its own cannot be
-set to **None** there, nor reset where the base theme has no shadow; the page shows why.
+set to **None** there, nor reset where the base theme has no shadow; the page shows why. One
+written with dotted keys (`shadow.color = ...`) cannot be set to **None** either, but
+**Reset** works.
+
+Under **Motion**, it has the duration and the easing of hover color changes, popovers, the
+wake of the lock and login screens, notifications arriving and leaving, and flashes, each in
+a part that **Show** opens. Popovers also have their travel and start scale, and the wake
+its start scale. An easing is linear, ease, ease-in, ease-out or ease-in-out. A duration
+slider goes to 2000 ms, a travel to 32 px, and a scale from 0.5 to 1.5; a value in your file
+past these stays until you change it. While reduced motion is on, the values are saved but
+not played, and the section says so. What may animate, the behaviour timings, the session
+semaphore's breathing and the popover rules are Midgard's, so the page has no control for
+them.
 
 A search field above the page list finds pages by title and by keyword. Everything works
 from the keyboard:
@@ -136,7 +148,6 @@ display and reads and writes no settings. See
 Planned: page files in the repos of the apps, and more pages here, for the settings of every
 part of the desktop, such as:
 
-- appearance: an editor for a theme's motion
 - wallpaper: desktop, lock screen and greeter
 - panel
 - lock screen

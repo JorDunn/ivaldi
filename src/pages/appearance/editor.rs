@@ -11,8 +11,9 @@
 //! the rows for the name, and only for [`Target::Own`]: that is the one file that may be
 //! changed. [`values`] is what they share: the value that a control shows, when it is saved
 //! through [`Followed::change`], how it is reset, and where a failed save shows.
-//! [`colors`] is the first of them, [`types`] the one for fonts and type sizes, and
-//! [`shapes`] the one for corners, strokes and shadows. What their rows share is here too:
+//! [`colors`] is the first of them, [`types`] the one for fonts and type sizes,
+//! [`shapes`] the one for corners, strokes and shadows, and [`motion`] the one for
+//! transitions. What their rows share is here too:
 //! what a row knows ([`Row`]) and says about where its value comes from ([`origin`]), a row
 //! with its Reset button ([`line`]) and its failed save ([`noted`]), a part that opens
 //! ([`opener`]), and a slider for a number ([`number_control`]) inside its [`Range`].
@@ -21,6 +22,7 @@
 //! texts in the same places in every state: see [`Editor::view`].
 
 mod colors;
+mod motion;
 mod shapes;
 mod types;
 pub mod values;
@@ -73,6 +75,8 @@ pub struct Editor {
     open_roles: HashSet<TypeRole>,
     /// The corners, strokes and grounds that are open.
     open_shapes: BTreeSet<Part>,
+    /// The transitions that are open, by name.
+    open_motion: BTreeSet<&'static str>,
     /// The shadows that were taken away, by theme and key, to be given back.
     shadows: BTreeMap<(String, Key), Value>,
     /// The installed font families, once they were read.
@@ -99,6 +103,8 @@ pub enum Message {
     ToggleRole(TypeRole),
     /// Open or close the corners, the strokes or the shadows of a ground.
     ToggleShapes(Part),
+    /// Open or close the transition of this name.
+    ToggleMotion(&'static str),
     Fonts(FontFamilies),
     /// The user chose a value in the theme with the id `theme`.
     Set {
@@ -181,6 +187,7 @@ fn row_of(written: &Written, key: &Key) -> Option<Row> {
     colors::row_of(written, key)
         .or_else(|| types::row_of(written, key))
         .or_else(|| shapes::row_of(written, key))
+        .or_else(|| motion::row_of(written, key))
 }
 
 /// The id of the part of the page with the row of `key`.
@@ -189,6 +196,8 @@ fn row_id_of(key: &Key) -> String {
         shapes::row_id(key)
     } else if types::is_type(key) {
         types::row_id(key)
+    } else if motion::is_motion(key) {
+        motion::row_id(key)
     } else {
         colors::first_row_id(key)
     }
@@ -495,7 +504,8 @@ impl Editor {
         let key = self.values.failed(chosen, themes)?;
         let shown = colors::is_shown(written, &self.open, key)
             || types::is_shown(written, &self.open_roles, key)
-            || shapes::is_shown(written, &self.open_shapes, key);
+            || shapes::is_shown(written, &self.open_shapes, key)
+            || motion::is_shown(written, &self.open_motion, key);
         shown.then_some(key)
     }
 
@@ -569,11 +579,19 @@ impl Editor {
                     self.open_shapes.insert(part);
                 }
             }
+            Message::ToggleMotion(name) => {
+                if !self.open_motion.remove(name) {
+                    self.open_motion.insert(name);
+                }
+            }
             Message::Fonts(fonts) => self.fonts = Some(fonts),
             Message::Set { theme, key, value } => {
                 let row = written(themes, &theme).and_then(|w| row_of(w, &key));
                 // A number out of its limits is brought inside them, or dropped.
-                let value = match types::range(&key).or_else(|| shapes::range(&key)) {
+                let range = types::range(&key)
+                    .or_else(|| shapes::range(&key))
+                    .or_else(|| motion::range(&key));
+                let value = match range {
                     Some(range) => limited(range, &value),
                     None => row.as_ref().and_then(|row| {
                         let now = self.values.shown(&theme, &key).unwrap_or(&row.drawn);
@@ -687,8 +705,8 @@ impl Editor {
         }
     }
 
-    /// The name, and under it the colors, the type and the shapes of a theme of the user's
-    /// own.
+    /// The name, and under it the colors, the type, the shapes and the motion of a theme of
+    /// the user's own.
     pub fn view<'a>(
         &'a self,
         theme: &'a Theme,
@@ -723,11 +741,16 @@ impl Editor {
             open: &self.open_shapes,
             removed: &self.shadows,
         });
+        let motion = shown.map(|shown| motion::View {
+            shown,
+            open: &self.open_motion,
+        });
         let parts = column![
             container(self.name_part(theme, chosen, installed)).id(NAME),
             colors::all(colors, theme.sizes.island_gap),
             types::all(types),
             shapes::all(shapes),
+            motion::all(motion),
         ]
         .spacing(theme.sizes.island_gap);
         on_vanish(parts, Message::Lost)

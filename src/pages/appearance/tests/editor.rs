@@ -623,6 +623,8 @@ pub(super) struct Keyboard {
     renderer: iced::Renderer,
     cache: Cache,
     size: Size,
+    /// The theme that the page is drawn in.
+    pub(super) theme: Theme,
 }
 
 impl Keyboard {
@@ -631,6 +633,7 @@ impl Keyboard {
             renderer: software(),
             cache: Cache::default(),
             size: ROOM,
+            theme: Theme::classic(Mode::Dark),
         }
     }
 
@@ -677,10 +680,9 @@ impl Keyboard {
             &mut iced::Renderer,
         ) -> T,
     ) -> T {
-        let theme = Theme::classic(Mode::Dark);
         let cache = std::mem::take(&mut self.cache);
-        let mut ui =
-            UserInterface::build(open.page.view(&theme), self.size, cache, &mut self.renderer);
+        let view = open.page.view(&self.theme);
+        let mut ui = UserInterface::build(view, self.size, cache, &mut self.renderer);
         let found = look(&mut ui, &mut self.renderer);
         self.cache = ui.into_cache();
         found
