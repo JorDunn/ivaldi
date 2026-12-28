@@ -3,28 +3,25 @@
 //! row changes.
 //!
 //! A role has five values, so its part starts closed. Every number is chosen with a
-//! slider between fixed limits, and [`limited`] holds what comes in to the same limits.
+//! slider between fixed limits, and what comes in is held to the same [`range`].
 
 use std::collections::HashSet;
 
-use iced::keyboard::key::Named;
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, Space, column, container, row, slider};
-use iced::{Center, Element, Fill};
-use ivaldi::store::{Error, Key, Written};
+use iced::widget::{Column, Space, column};
+use iced::{Element, Fill};
+use ivaldi::store::{Key, Written};
 use midgard::fonts::FontFamilies;
 use midgard::theme::schema::{Case, FamilyRole};
 use midgard::theme::{MAX_TEXT_SIZE, TypeRole};
 use midgard::widget::text::TextTier;
-use midgard::widget::{self, SettingsRow, text};
-use midgard::{Theme, style};
+use midgard::widget::{self, text};
 use toml::Value;
 
 use super::super::{CHROME, segments};
-use super::values::Values;
-use super::{FAILURE, Message, Row, origin, words};
-use crate::focus::focusable;
-use crate::notice;
+use super::{
+    Message, Range, Row, Shown, as_number, exact, line, noted, number_control, opener, words,
+};
 
 /// The families, by their key in `[families]` and a plain name.
 const FAMILIES: [(&str, &str); 3] = [
@@ -50,18 +47,17 @@ const FIELDS: [(&str, &str); 5] = [
 /// The smallest size of text in the bar that Midgard allows.
 const BAR_FLOOR: f64 = 13.0;
 
-/// The limits of a number, and what one press of an arrow key changes.
-#[derive(Clone, Copy)]
-struct Range {
-    min: f64,
-    max: f64,
-    step: f64,
-}
-
 /// The limits of the number under `key`. `None` for a key that holds no number.
-fn range(key: &Key) -> Option<Range> {
+pub(super) fn range(key: &Key) -> Option<Range> {
     let names: Vec<&str> = key.names().collect();
-    let range = |min, max, step| Some(Range { min, max, step });
+    let range = |min, max, step| {
+        Some(Range {
+            min,
+            max,
+            step,
+            beyond: None,
+        })
+    };
     let largest = f64::from(MAX_TEXT_SIZE);
     match names.as_slice() {
         // The library refuses a size under 1 and over `MAX_TEXT_SIZE`.
@@ -72,33 +68,6 @@ fn range(key: &Key) -> Option<Range> {
         ["type", _, "tracking"] => range(-0.2, 0.5, 0.005),
         _ => None,
     }
-}
-
-/// A number as a theme file would have it: a whole one without a point.
-fn number(value: f64) -> Value {
-    // Takes off what the steps of a slider add in the last places.
-    let value = (value * 10_000.0).round() / 10_000.0;
-    if value.fract() == 0.0 {
-        Value::Integer(value as i64)
-    } else {
-        Value::Float(value)
-    }
-}
-
-fn as_number(value: &Value) -> Option<f64> {
-    value
-        .as_float()
-        .or_else(|| value.as_integer().map(|whole| whole as f64))
-}
-
-/// The value to save for `key` when `value` is chosen: a number inside its limits. `None`
-/// for what is no number where one is needed. Other keys keep their value.
-pub fn limited(key: &Key, value: Value) -> Option<Value> {
-    let Some(Range { min, max, .. }) = range(key) else {
-        return Some(value);
-    };
-    let chosen = as_number(&value).filter(|chosen| !chosen.is_nan())?;
-    Some(number(chosen.clamp(min, max)))
 }
 
 /// Whether `key` belongs to this editor.
@@ -123,11 +92,6 @@ fn case_key(case: Case) -> &'static str {
         Case::None => "none",
         Case::Upper => "upper",
     }
-}
-
-/// A number of the theme, without the places that widening from `f32` adds.
-fn exact(value: f32) -> Value {
-    number(value.to_string().parse().unwrap_or(f64::from(value)))
 }
 
 /// What the apps draw for `key`.
@@ -210,14 +174,9 @@ fn role_name(role: TypeRole) -> &'static str {
 
 /// What the rows are drawn from.
 pub struct View<'a> {
-    pub theme: &'a Theme,
-    pub id: &'a str,
-    pub written: &'a Written,
-    pub values: &'a Values,
+    pub(super) shown: Shown<'a>,
     pub open: &'a HashSet<TypeRole>,
     pub fonts: Option<&'a FontFamilies>,
-    /// The failed save, and the key to show it at.
-    pub failure: Option<(&'a Error, &'a Key)>,
 }
 
 /// The section of the user's theme, or nothing for another one.
@@ -225,7 +184,7 @@ pub fn all<'a>(view: Option<View<'a>>) -> Element<'a, Message> {
     let Some(view) = view else {
         return Space::new().into();
     };
-    let theme = view.theme;
+    let theme = view.shown.theme;
     let title = |says: &'static str| {
         text::role(theme, CHROME, TypeRole::Section, TextTier::Primary, says)
             .width(Fill)
@@ -253,99 +212,29 @@ pub fn all<'a>(view: Option<View<'a>>) -> Element<'a, Message> {
 }
 
 fn role_view(view: &View, role: TypeRole) -> Element<'static, Message> {
-    let theme = view.theme;
+    let theme = view.shown.theme;
+    let heading = format!("{} ({})", role_name(role), role.key());
     let open = view.open.contains(&role);
-    let name = role_name(role);
-    let toggle = Message::ToggleRole(role);
-    let label = if open { "Hide" } else { "Show" };
-    let button = widget::pill_button(theme, CHROME, label, Some(toggle.clone()), false);
-    let heading = text::role(
-        theme,
-        CHROME,
-        TypeRole::BodyStrong,
-        TextTier::Primary,
-        format!("{name} ({})", role.key()),
-    )
-    .width(Fill)
-    .wrapping(Wrapping::WordOrGlyph);
-    let line = row![heading, focusable(theme, CHROME, toggle, button)]
-        .spacing(theme.sizes.pill_gap)
-        .align_y(Center);
-    let rows: Element<'static, Message> = if open {
+    opener(theme, heading, open, Message::ToggleRole(role), || {
         let mut rows = Column::new().spacing(theme.sizes.pill_gap);
         for (field, name) in FIELDS {
             let key = Key::new(["type", role.key(), field]);
             rows = rows.push(row_view(view, key, name));
         }
         rows.into()
-    } else {
-        Space::new().into()
-    };
-    column![line, rows].spacing(theme.sizes.pill_gap).into()
+    })
 }
 
 fn row_view(view: &View, key: Key, name: &'static str) -> Element<'static, Message> {
-    let theme = view.theme;
-    let Some(Row {
-        in_file,
-        drawn,
-        resettable,
-        ..
-    }) = row_of(view.written, &key)
-    else {
+    let shown = view.shown;
+    let Some(row) = row_of(shown.written, &key) else {
         return Space::new().into();
     };
-    let value = view.values.shown(view.id, &key).unwrap_or(&drawn);
-    let set = {
-        let (id, key) = (view.id.to_owned(), key.clone());
-        move |value: Value| Message::Set {
-            theme: id.clone(),
-            key: key.clone(),
-            value,
-        }
-    };
-    let control = control(view, &key, value, set);
-    let written = view.values.is_written(view.id, &key, in_file);
-    let reset = Message::Reset {
-        theme: view.id.to_owned(),
-        key: key.clone(),
-    };
-    let press = widget::pill_button(
-        theme,
-        CHROME,
-        "Reset",
-        (written && resettable).then(|| reset.clone()),
-        false,
-    );
-    let mine = view.values.is_written(view.id, &key, false).then_some(true);
-    let source = origin(view.written, &key, mine, true);
-    let controls = row![control, focusable(theme, CHROME, reset, press)]
-        .spacing(theme.sizes.pill_gap)
-        .align_y(Center);
-    // A slider takes the width that is left. The other controls keep their own, so in a
-    // narrow window Reset goes under them.
-    let controls: Element<'static, Message> = if range(&key).is_some() {
-        controls.into()
-    } else {
-        controls.wrap().into()
-    };
-    let line = widget::settings_row(
-        theme,
-        CHROME,
-        SettingsRow {
-            label: name.into(),
-            help: Some(format!("{key} · {source}").into()),
-            ..SettingsRow::default()
-        },
-        controls,
-    );
-    let failure = view.failure.filter(|(_, failed)| **failed == key);
-    let note = notice::failure(theme, failure.map(|f| f.0), Message::DismissFailure);
-    let note = match failure {
-        Some(_) => container(note).id(FAILURE).into(),
-        None => note,
-    };
-    container(column![line, note]).id(row_id(&key)).into()
+    let value = shown.values.shown(shown.id, &key).unwrap_or(&row.drawn);
+    let control = control(view, &key, value, shown.set(&key));
+    // A slider takes the width that is left.
+    let content = line(shown, &row, name, control, range(&key).is_some());
+    noted(shown, &key, row_id(&key), content)
 }
 
 /// The control for the value of `key`.
@@ -355,7 +244,7 @@ fn control(
     value: &Value,
     set: impl Fn(Value) -> Message + Clone + 'static,
 ) -> Element<'static, Message> {
-    let theme = view.theme;
+    let theme = view.shown.theme;
     let text = value.as_str().unwrap_or_default();
     let last = key.names().last().unwrap_or_default();
     if key.names().next() == Some("families") {
@@ -378,43 +267,4 @@ fn control(
     segments(theme, options, &selected, move |chosen: &str| {
         set(Value::String(chosen.to_owned()))
     })
-}
-
-/// A slider for a number, which is one stop of the Tab key, and the number beside it.
-fn number_control(
-    theme: &Theme,
-    Range { min, max, step }: Range,
-    now: Option<f64>,
-    unit: &'static str,
-    set: impl Fn(Value) -> Message + Clone + 'static,
-) -> Element<'static, Message> {
-    let now = now.unwrap_or(min);
-    // The slider counts in steps, so that it lands on round numbers.
-    let at = move |value: f64| (value / step).round() as i32;
-    let by_slider = set.clone();
-    let control = slider(at(min)..=at(max), at(now.clamp(min, max)), move |steps| {
-        by_slider(number(f64::from(steps) * step))
-    })
-    .width(Fill)
-    .style(style::slider::rest(theme, CHROME));
-    let control = widget::focus_stop(theme, CHROME, control, move |key| {
-        let next = match key {
-            Named::ArrowLeft | Named::ArrowDown => now - step,
-            Named::ArrowRight | Named::ArrowUp => now + step,
-            Named::PageDown => now - 10.0 * step,
-            Named::PageUp => now + 10.0 * step,
-            Named::Home => min,
-            Named::End => max,
-            _ => return None,
-        };
-        Some(set(number(next.clamp(min, max))))
-    });
-    let says = match number(now) {
-        Value::Integer(whole) => format!("{whole}{unit}"),
-        other => format!("{}{unit}", as_number(&other).unwrap_or_default()),
-    };
-    row![control, text::secondary(theme, CHROME, says)]
-        .spacing(theme.sizes.pill_gap)
-        .align_y(Center)
-        .into()
 }

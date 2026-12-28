@@ -7,8 +7,8 @@ use std::fmt;
 use std::fs;
 
 use midgard::theme::{
-    CLASSIC_TOML, Catalog, Ground, INDEX_TOML, Mode, ResolveOptions, Terminal, Theme, ThemeFile,
-    Typography, Unit, Warning, rules, schema::Case,
+    CLASSIC_TOML, Catalog, Geometry, Ground, INDEX_TOML, Mode, ResolveOptions, Terminal, Theme,
+    ThemeFile, Typography, Unit, Warning, rules, schema::Case,
 };
 
 /// The whole key of a value in a theme file, one name after the other. Shown, and given to
@@ -95,6 +95,7 @@ pub struct Written {
     /// The fonts, type roles and label case that the apps draw, the same in both modes.
     typography: Typography,
     label_case: Case,
+    geometry: Geometry,
 }
 
 impl Written {
@@ -150,6 +151,7 @@ impl Written {
             )
         };
         let (typography, label_case) = (themes[0].typography.clone(), themes[0].motifs.label_case);
+        let geometry = themes[0].geometry;
         let warnings = themes.into_iter().flat_map(rules::check);
         Some(Self {
             own,
@@ -159,6 +161,7 @@ impl Written {
             warnings: warnings.filter(about_color).collect(),
             typography,
             label_case,
+            geometry,
             file,
         })
     }
@@ -176,6 +179,11 @@ impl Written {
     /// The case that the apps draw section labels in.
     pub fn label_case(&self) -> Case {
         self.label_case
+    }
+
+    /// The radii and strokes that the apps draw.
+    pub fn geometry(&self) -> &Geometry {
+        &self.geometry
     }
 
     pub fn ground(&self, name: &str) -> Option<&Ground> {
@@ -201,9 +209,11 @@ impl Written {
         base.is_some_and(|base| lookup(&base.table, table.into_iter()).is_some())
     }
 
-    /// What the user's own file writes for `key`.
+    /// What the user's own file writes for `key`. A table that is empty, as a Reset
+    /// leaves one that the file has a header for, writes nothing.
     pub fn own(&self, key: &Key) -> Option<&toml::Value> {
-        lookup(&self.own, key.names())
+        let written = lookup(&self.own, key.names());
+        written.filter(|value| value.as_table().is_none_or(|table| !table.is_empty()))
     }
 
     /// The ground that the ground `name` builds on.

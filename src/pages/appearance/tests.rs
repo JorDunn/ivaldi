@@ -26,6 +26,7 @@ use super::*;
 
 mod colors;
 mod editor;
+mod shapes;
 mod types;
 
 /// Far longer than any step takes, so that only a step that never comes reaches it.
