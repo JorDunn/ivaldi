@@ -24,6 +24,7 @@ mod input;
 mod key_bindings;
 mod layout;
 mod niri;
+mod wallpaper;
 
 #[cfg(test)]
 pub(crate) use displays::{Clock, Displays};
@@ -38,6 +39,8 @@ use std::io::{self, Write};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+#[cfg(test)]
+pub(crate) use wallpaper::{Picked, Wallpaper};
 
 use iced::futures::channel::oneshot;
 use iced::{Element, Subscription, Task};
@@ -53,6 +56,7 @@ pub fn registry(store: &Store, places: &Places) -> Vec<Entry> {
     vec![
         entry(about::About::new(store)),
         entry(appearance::Appearance::new(store)),
+        entry(wallpaper::Wallpaper::new(store)),
         entry(input::Input::new(store, places)),
         entry(displays::Displays::new(store, places)),
         entry(layout::Layout::new(store, places)),

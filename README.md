@@ -9,7 +9,7 @@ changing how the whole desktop looks and behaves.
 
 ## Status
 
-The settings window has seven pages of its own so far:
+The settings window has eight pages of its own so far:
 
 - **About**, the page that it opens with, shows the version, the current theme, and the
   choice of mode and reduced motion.
@@ -21,7 +21,18 @@ A choice is saved at once to `theme.toml`, and every Midgard app follows it. Lig
 is also set for GTK and Qt apps. The About and Appearance pages follow changes that you make
 outside the app, also edits of `theme.toml` and new theme files.
 
-The third page, **Input**, sets up the keyboard (XKB layout, variant and options, Num Lock,
+The third page, **Wallpaper**, chooses the one image of the desktop and the lock screen,
+`path` in the `[wallpaper]` table of `config.toml`. It shows the image in force with a
+preview. **Choose image** opens the desktop's file picker and takes a JPEG, PNG or WebP
+image; a file that cannot be read as one is refused with the reason, and nothing changes.
+**Remove wallpaper** goes back to the plain background. The desktop, which
+[vordr](https://github.com/MidgardDesktop/vordr) draws, changes at once, and the lock screen
+at the next lock. The page says when `[lockscreen]` has a `wallpaper` of its own, which the
+lock screen then uses instead. The login screen is set separately, with
+`use_on_login_screen` and `login_screen_path` under `[wallpaper]`; the page leaves those
+keys alone.
+
+The fourth page, **Input**, sets up the keyboard (XKB layout, variant and options, Num Lock,
 repeat delay and rate), the touchpad and the mouse, in the `[input]` table of
 `config.toml`. A setting that you did not set is not written. The layouts that the system
 lists are offered by name, and any other text can be typed. niri takes the `xkb`,
@@ -29,7 +40,7 @@ lists are offered by name, and any other text can be typed. niri takes the `xkb`
 your niri config no longer counts, and the page says so. The page also says when niri
 does not include `midgard.kdl`, without which these settings have no effect.
 
-The fourth page, **Displays**, sets the resolution and refresh rate, scale, position and
+The fifth page, **Displays**, sets the resolution and refresh rate, scale, position and
 rotation of each monitor that niri reports, and whether it is on, in the `[displays]` table
 of `config.toml`. After a change it asks whether to keep it. Without an answer within 15
 seconds the previous settings are saved back, and also with **Revert**, when you go to
@@ -39,7 +50,7 @@ monitor take the place of the whole `output` block that your niri config has for
 page says so before the first change. The page only asks niri which monitors there are; it
 never changes one itself.
 
-The fifth page, **Layout**, sets the gaps around windows, when niri centers the focused
+The sixth page, **Layout**, sets the gaps around windows, when niri centers the focused
 column, the width of a new window and the preset column widths, in the `[layout]` table of
 `config.toml`. A width is a part of the screen or a fixed number of pixels, and a new window
 can also choose its own. A setting that you did not set is not written. An empty list of
@@ -47,14 +58,14 @@ preset widths gives niri's own three. The page names the settings of your niri c
 win over it: a `layout` block of a monitor or of a named workspace, a window rule that sets
 a column width, and a `layout` setting after the line that includes `midgard.kdl`.
 
-The sixth page, **Key bindings**, lists, adds, changes and removes the bindings in the
+The seventh page, **Key bindings**, lists, adds, changes and removes the bindings in the
 `[key-bindings]` table of `config.toml`. Press the keys or type them as niri writes them,
 such as `Mod+Shift+Slash`, and choose or type one of niri's actions. The same keys cannot be
 saved twice, in any order or spelling, and neither can a key that niri does not know: the
 page asks `niri validate`. It names a binding of your niri config that has the same keys,
 and says which of the two applies. It cannot remove a binding of niri or of your niri config.
 
-The seventh page, **niri**, shows whether your niri config includes the two files that
+The eighth page, **niri**, shows whether your niri config includes the two files that
 Midgard owns: `midgard-outputs.kdl` for the monitors and `midgard.kdl` for everything else.
 niri follows Midgard's settings only then. Where a line is missing or in the wrong place,
 the page says so, names what is on the wrong side of it and shows the line to add, with a
@@ -156,7 +167,7 @@ display and reads and writes no settings. See
 Planned: page files in the repos of the apps, and more pages here, for the settings of every
 part of the desktop, such as:
 
-- wallpaper: desktop, lock screen and greeter
+- the image of the login screen
 - panel
 - lock screen
 - session: idle, sleep and locking

@@ -1,0 +1,208 @@
+//! The Wallpaper page in the whole window, on folders of its own, with a stand-in for the
+//! desktop's file picker.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::fs;
+use std::path::Path;
+
+use iced_test::selector::Candidate;
+
+use super::page_files::Trial;
+use super::*;
+use crate::pages::{Picked, Wallpaper};
+
+/// What the stand-in picker answers, one for each press of the button.
+type Answers = Rc<RefCell<VecDeque<Picked>>>;
+
+const CHOOSE: &str = "Choose image";
+const REMOVE: &str = "Remove wallpaper";
+
+/// The start of the files that the tests change: what the page must leave alone.
+const KEPT: &str = "# Mine.\n[panel]\nheight = 30\n\n[wallpaper]\n# For the greeter.\n\
+     use_on_login_screen = true\nlogin_screen_path = \"/srv/login.png\"\n";
+
+fn image(path: &Path, format: ::image::ImageFormat) -> String {
+    ::image::RgbImage::from_pixel(4, 2, ::image::Rgb([10, 20, 30]))
+        .save_with_format(path, format)
+        .unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+fn png(dir: &Path, name: &str) -> String {
+    image(&dir.join(name), ::image::ImageFormat::Png)
+}
+
+fn says(trial: &Trial, part: &str) -> bool {
+    trial
+        .ui()
+        .find(|target: Candidate<'_>| match target {
+            Candidate::Text { content, .. } => content.contains(part).then_some(()),
+            _ => None,
+        })
+        .is_ok()
+}
+
+/// The page, open on `config`. `{dir}` in it stands for the test's folder.
+fn open(config: &str) -> (Trial, Answers) {
+    let dir = tempfile::tempdir().unwrap();
+    png(dir.path(), "first.png");
+    let config = config.replace("{dir}", dir.path().to_str().unwrap());
+    fs::write(dir.path().join("config.toml"), config).unwrap();
+    let answers = Answers::default();
+    let queue = answers.clone();
+    let mut trial = Trial::with(dir, |store| {
+        entry(Wallpaper::with_picker(store, move || {
+            let answer = queue.borrow_mut().pop_front();
+            Task::done(answer.expect("the test has an answer for the picker"))
+        }))
+    });
+    trial.open(0);
+    trial.until("the settings", |trial| says(trial, "login screen"));
+    (trial, answers)
+}
+
+fn path_in(trial: &Trial, name: &str) -> String {
+    trial.dir.path().join(name).to_str().unwrap().to_owned()
+}
+
+/// Presses the button, and the picker answers `answer`.
+fn choose(trial: &mut Trial, answers: &Answers, answer: Picked) {
+    answers.borrow_mut().push_back(answer);
+    trial.click(CHOOSE);
+}
+
+#[test]
+fn the_page_shows_the_image_in_force_and_what_is_set_elsewhere() {
+    let (trial, _) = open("[wallpaper]\npath = \"{dir}/first.png\"\n");
+    assert!(says(&trial, &path_in(&trial, "first.png")));
+    assert!(trial.shows(CHOOSE) && trial.shows(REMOVE));
+    assert!(says(&trial, "The login screen is set separately"));
+    assert!(!says(&trial, "a wallpaper of its own"));
+    assert!(!says(&trial, "Can't read image"));
+}
+
+#[test]
+fn a_wallpaper_of_the_lock_screen_is_named() {
+    let (mut trial, _) = open("[lockscreen]\nwallpaper = \"/srv/lock.png\"\n");
+    trial.until("the lock screen", |trial| {
+        says(trial, "a wallpaper of its own")
+    });
+    assert!(says(&trial, "/srv/lock.png"));
+    trial.outside("[lockscreen]\n", |trial| {
+        !says(trial, "a wallpaper of its own")
+    });
+}
+
+#[test]
+fn an_image_in_force_that_cannot_be_read_says_so() {
+    let (mut trial, _) = open("[wallpaper]\npath = \"{dir}/gone.png\"\n");
+    trial.until("the preview", |trial| says(trial, "Can't read image"));
+}
+
+#[test]
+fn choosing_an_image_saves_only_its_path_and_a_second_one_replaces_it() {
+    let (mut trial, answers) = open(KEPT);
+    let first = path_in(&trial, "first.png");
+    let second = image(
+        &trial.dir.path().join("second.jpg"),
+        ::image::ImageFormat::Jpeg,
+    );
+    let third = image(
+        &trial.dir.path().join("third.webp"),
+        ::image::ImageFormat::WebP,
+    );
+    for chosen in [first, second, third] {
+        choose(&mut trial, &answers, Ok(Some(chosen.clone())));
+        assert_eq!(
+            trial.config(),
+            format!("{KEPT}path = \"{chosen}\"\n"),
+            "{chosen}"
+        );
+        assert!(says(&trial, &chosen));
+    }
+}
+
+#[test]
+fn a_file_that_midgard_cannot_read_is_refused_and_nothing_changes() {
+    let (mut trial, answers) = open("[wallpaper]\npath = \"{dir}/first.png\"\n");
+    let before = trial.config();
+    let dir = trial.dir.path().to_owned();
+    let text = dir.join("notes.png");
+    fs::write(&text, "not an image").unwrap();
+    let gif = dir.join("moving.gif");
+    fs::write(&gif, b"GIF89a\x01\x00\x01\x00\x00\x00\x00;").unwrap();
+    let cut = dir.join("cut.png");
+    let whole = fs::read(dir.join("first.png")).unwrap();
+    fs::write(&cut, &whole[..whole.len() / 2]).unwrap();
+    for (file, reason) in [
+        (text, "not a JPEG, PNG or WebP image"),
+        (gif, "not a JPEG, PNG or WebP image"),
+        (cut, "damaged"),
+        (dir.clone(), "not a file"),
+        (dir.join("missing.png"), "cannot be read"),
+    ] {
+        choose(
+            &mut trial,
+            &answers,
+            Ok(Some(file.to_str().unwrap().to_owned())),
+        );
+        assert!(says(&trial, "was not set"), "{file:?}");
+        assert!(says(&trial, reason), "{file:?}: {reason}");
+        assert_eq!(trial.config(), before, "{file:?}");
+    }
+    // The next choice takes the message away.
+    let second = png(&dir, "second.png");
+    choose(&mut trial, &answers, Ok(Some(second.clone())));
+    assert!(!says(&trial, "was not set"));
+    assert!(trial.config().contains(&second));
+}
+
+#[test]
+fn closing_the_picker_changes_nothing_and_a_picker_that_fails_says_why() {
+    let (mut trial, answers) = open(KEPT);
+    choose(&mut trial, &answers, Ok(None));
+    assert_eq!(trial.config(), KEPT);
+    choose(&mut trial, &answers, Err("No picker here".to_owned()));
+    assert!(says(&trial, "No picker here"));
+    // The button works again.
+    let first = path_in(&trial, "first.png");
+    choose(&mut trial, &answers, Ok(Some(first.clone())));
+    assert!(trial.config().contains(&first));
+}
+
+#[test]
+fn removing_the_wallpaper_removes_only_its_path() {
+    let (mut trial, _) = open(&format!("{KEPT}path = \"{{dir}}/first.png\"\n"));
+    trial.click(REMOVE);
+    assert_eq!(trial.config(), KEPT);
+    assert!(says(&trial, "No wallpaper"));
+    assert!(!says(&trial, "first.png"));
+}
+
+#[test]
+fn a_failed_save_says_so_and_the_page_shows_the_image_of_the_file() {
+    let (mut trial, answers) = open("[wallpaper]\npath = \"{dir}/first.png\"\n");
+    let first = path_in(&trial, "first.png");
+    let second = png(trial.dir.path(), "second.png");
+    answers.borrow_mut().push_back(Ok(Some(second.clone())));
+    trial.without_access(|trial| trial.click(CHOOSE));
+    assert!(says(&trial, "The change was not saved"));
+    assert!(says(&trial, &first) && !says(&trial, &second));
+    trial.without_access(|trial| trial.click(REMOVE));
+    assert!(says(&trial, "The change was not saved"));
+    assert!(says(&trial, &first));
+}
+
+#[test]
+fn the_buttons_work_from_the_keyboard() {
+    let (mut trial, answers) = open("[wallpaper]\npath = \"{dir}/first.png\"\n");
+    let second = png(trial.dir.path(), "second.png");
+    answers.borrow_mut().push_back(Ok(Some(second.clone())));
+    trial.press("wallpaper-actions".to_owned(), Named::Enter);
+    assert!(trial.config().contains(&second));
+    trial.focus("wallpaper-actions".to_owned());
+    trial.tab();
+    trial.window.key(Named::Space);
+    assert!(!trial.config().contains(&second));
+}

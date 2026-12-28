@@ -30,6 +30,9 @@ iced = { version = "0.14", default-features = false, features = [
   "web-colors",
   "wgpu",
 ] }
+# Reads the chosen wallpaper, to refuse what cannot be drawn and to make its preview. The
+# three formats that all of Midgard reads: the login screen takes no others.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # niri's own KDL parser, at niri 26.04's version, so that its config is read as niri reads
 # it. Without `derive`: only the syntax tree is used.
 knuffel = { version = "3.2", default-features = false }
