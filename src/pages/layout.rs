@@ -253,6 +253,7 @@ fn model() -> page::Page {
         min: Some(*GAPS.start()),
         max: Some(*GAPS.end()),
         step: 1.0,
+        step_start: None,
         unit: Some("px".to_owned()),
     };
     let centering = CenterFocusedColumn::ALL.iter().map(|choice| Choice {

@@ -230,7 +230,8 @@ choices = [
   must be above 0.
 - `default` and `step-start` must be inside the range.
 - `step-start` together with `default` is an error. It also counts in place of a value in
-  the file that is no number.
+  the file that is not a number of the control's type, such as text, or a fraction for an
+  `integer`.
 - `step` does not limit the value: the user can type a value between two steps.
 - Leave out `min` or `max` only if the app has no such limit.
 

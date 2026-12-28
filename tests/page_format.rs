@@ -925,6 +925,8 @@ fn step_start_counts_only_where_there_is_no_number_to_step_from() {
     assert_eq!(step("5"), Some(Value::Integer(6)));
     // Text in the place of the number is no number, so it is not 0 either.
     assert_eq!(step("'tall'"), Some(Value::Integer(49)));
+    // A fraction is no number of an `integer`.
+    assert_eq!(step("5.5"), Some(Value::Integer(49)));
 }
 
 #[test]
@@ -952,6 +954,15 @@ fn step_start_is_an_unknown_key_in_schema_1() {
         assert_fault(&page(&body), "step-start");
         let message = &problems(&page(&body))[0].message;
         assert!(message.contains("not a known key"), "{message}");
+    }
+}
+
+#[test]
+fn schema_2_is_advised_only_where_it_takes_step_start() {
+    for (kind, advised) in [("integer", true), ("decimal", true), ("text", false)] {
+        let source = page(&control(kind, "step-start = 1 # <-"));
+        let message = &problems(&source)[0].message;
+        assert_eq!(message.contains("`schema = 2`"), advised, "{message}");
     }
 }
 
