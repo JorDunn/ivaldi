@@ -17,6 +17,7 @@ mod conflicts;
 mod editor;
 mod view;
 
+use std::mem;
 use std::sync::Arc;
 
 use iced::{Element, Subscription, Task};
@@ -45,13 +46,14 @@ pub struct KeyBindings {
     names: KeyNames,
     /// niri is being asked about names.
     asking: bool,
-    /// The keys whose names niri was asked about in vain, and why.
+    /// The keys whose names niri was asked about in vain since its last answer, and why
+    /// the last such question failed.
     tried: Vec<Keys>,
     unanswered: Option<String>,
     rows: Vec<Row>,
     editor: Option<Editor>,
-    /// What the last removal did.
-    status: Option<String>,
+    /// The last removal, and what is to be said about it.
+    removal: Option<Removal>,
     /// Where the last save that failed belongs.
     failed: Option<Place>,
     /// The menu of actions.
@@ -69,6 +71,15 @@ struct Row {
     /// Why it is no binding.
     wrong: Option<String>,
     notes: Vec<Note>,
+}
+
+/// An entry that was taken out of the table.
+struct Removal {
+    /// Its key in the table.
+    written: String,
+    keys: Option<Keys>,
+    /// What the removal did, as things are now.
+    said: String,
 }
 
 /// Something to know about a binding.
@@ -155,7 +166,7 @@ impl KeyBindings {
             unanswered: None,
             rows: Vec::new(),
             editor: None,
-            status: None,
+            removal: None,
             failed: None,
             actions: Action::names()
                 .map(|name| Offer {
@@ -172,6 +183,13 @@ impl KeyBindings {
             return;
         };
         self.rows = rows(table);
+        // What was removed may be back, by a change from outside.
+        if let Some(removal) = self.removal.take()
+            && self.rows.iter().all(|row| row.written != removal.written)
+        {
+            let said = self.removed(&removal.written, removal.keys.as_ref());
+            self.removal = Some(Removal { said, ..removal });
+        }
         // The bindings that niri gets, in the order in which it gets them.
         let used = self.rows.iter_mut().filter(|row| row.wrong.is_none());
         let used: Vec<_> = used
@@ -261,19 +279,26 @@ impl KeyBindings {
         if self.asking {
             return Task::none();
         }
-        let own = self.rows.iter().filter_map(|row| row.keys.as_ref());
-        let draft = self
-            .editor
-            .as_ref()
-            .and_then(|editor| editor.asked.as_ref());
-        let all = own.chain(self.config.keys()).chain(draft);
-        let new = all.filter(|keys| self.names.knows(keys).is_none() && !self.tried.contains(keys));
+        let new = self.unknown_keys();
+        let new = new.filter(|keys| !self.tried.contains(keys));
         let new: Vec<_> = new.cloned().collect();
         if new.is_empty() {
             return Task::none();
         }
         self.asking = true;
         self.learn(new)
+    }
+
+    /// The keys in the file, in the user's niri config and in the editor whose names niri
+    /// has not told about.
+    fn unknown_keys(&self) -> impl Iterator<Item = &Keys> {
+        let own = self.rows.iter().filter_map(|row| row.keys.as_ref());
+        let draft = self
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.asked.as_ref());
+        let all = own.chain(self.config.keys()).chain(draft);
+        all.filter(|keys| self.names.knows(keys).is_none())
     }
 
     fn learn(&self, keys: Vec<Keys>) -> Task<Message> {
@@ -371,16 +396,14 @@ impl KeyBindings {
         save.map(move |event| Message::Saved(place.clone(), event))
     }
 
-    /// What to say once `row` is gone. Nothing here can unbind keys in niri.
-    fn removed(&self, row: &Row) -> String {
-        let written = &row.written;
-        let place = Place::Entry(written.clone());
-        let other = row.keys.as_ref().and_then(|keys| self.double(keys, &place));
+    /// What to say once the entry `written` is gone. Nothing here can unbind keys in niri.
+    fn removed(&self, written: &str, keys: Option<&Keys>) -> String {
+        let place = Place::Entry(written.to_owned());
+        let other = keys.and_then(|keys| self.double(keys, &place));
         if let Some(other) = other.filter(|other| other.wrong.is_none()) {
             let other = &other.written;
             return format!("{written} was removed. {other}, which has the same keys, stays.");
         }
-        let keys = row.keys.as_ref();
         match keys.and_then(|keys| self.config.without(&self.names, keys)) {
             Some(theirs) => format!(
                 "Midgard no longer binds {written}. Your niri config still binds these keys, so \
@@ -401,7 +424,12 @@ impl KeyBindings {
             return Task::none();
         };
         table.remove(&written);
-        self.status = Some(self.removed(&self.rows[at]));
+        // `refresh` says what it did.
+        self.removal = Some(Removal {
+            written: written.clone(),
+            keys: self.rows[at].keys.clone(),
+            said: String::new(),
+        });
         let place = Place::Entry(written.clone());
         if self
             .editor
@@ -454,7 +482,7 @@ impl KeyBindings {
                 self.refresh();
                 if failed {
                     // The binding is still there.
-                    self.status = None;
+                    self.removal = None;
                     let note = note_id(&self.stop_of(&place));
                     self.failed = Some(place);
                     return reveal(note);
@@ -470,7 +498,12 @@ impl KeyBindings {
                 match learned {
                     Ok(names) => {
                         self.names = names;
-                        self.unanswered = None;
+                        // niri answers again, so what it was asked in vain is asked once
+                        // more. Until that is answered, the names stay said to be unchecked.
+                        let tried = mem::take(&mut self.tried);
+                        if !self.unknown_keys().any(|keys| tried.contains(keys)) {
+                            self.unanswered = None;
+                        }
                     }
                     Err(reason) => {
                         self.tried.extend(keys);
@@ -506,7 +539,7 @@ impl KeyBindings {
                     }
                 };
                 self.editor = Some(Editor::new(place, entry));
-                self.status = None;
+                self.removal = None;
                 self.refresh();
                 return focus_in(EDITOR);
             }
@@ -586,7 +619,7 @@ impl Page for KeyBindings {
     /// What is in the editor is dropped, unless the user pressed Save and niri is still
     /// being asked about the keys: then the answer saves it.
     fn left(&mut self) -> Task<Message> {
-        self.status = None;
+        self.removal = None;
         let saving = self.editor.as_ref().filter(|editor| editor.saving);
         if let Some(keys) = saving.and_then(|editor| editor.asked.clone()) {
             // Asked again, because a closing window waits only for a task from here.

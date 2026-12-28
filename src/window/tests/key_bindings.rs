@@ -3,7 +3,7 @@
 //! stand-in knows the names of keys.
 
 use std::fs;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use iced::keyboard::Event as Keyboard;
 use iced_test::selector::Candidate;
@@ -516,6 +516,75 @@ fn a_name_that_cannot_be_checked_is_saved_after_the_user_was_told() {
     assert_eq!(trial.config(), "");
     trial.click("Save");
     assert_eq!(bound(&trial), [one("Mod+Foo", "quit")]);
+}
+
+/// Fails the first question, and each later one about `hangs`. Else as [`judge`]. It counts
+/// the questions about `Foo`.
+fn flaky(hangs: &'static str) -> (Judge, Arc<Mutex<usize>>) {
+    let asked = Arc::new(Mutex::new((0, 0)));
+    let foo = Arc::new(Mutex::new(0));
+    let count = foo.clone();
+    let judge = Judge::new(move |names| {
+        let mut asked = asked.lock().unwrap();
+        asked.0 += 1;
+        if names.iter().any(|name| name == "Foo") {
+            *count.lock().unwrap() += 1;
+        }
+        if asked.0 == 1 || names.iter().any(|name| name == hangs) {
+            return Err("niri validate did not end in time".to_owned());
+        }
+        Ok(names.iter().all(|name| name != "Foo"))
+    });
+    (judge, foo)
+}
+
+const UNCHECKED: &str = "The names of the keys are not checked";
+
+#[test]
+fn a_name_that_niri_could_not_be_asked_about_is_asked_about_after_a_later_answer() {
+    let config = "[key-bindings]\n\"Mod+Foo\" = { action = \"quit\" }\n";
+    let (judge, _) = flaky("");
+    let mut trial = open_with(config, INCLUDE, judge);
+    trial.until("the failed question", |trial| says(trial, UNCHECKED));
+    add(&mut trial, "Mod+B", "quit");
+    assert!(says(
+        &trial,
+        "niri does not know a key with the name \"Foo\""
+    ));
+    assert!(!says(&trial, UNCHECKED));
+}
+
+#[test]
+fn a_name_stays_said_to_be_unchecked_while_niri_keeps_failing_on_it() {
+    let config = "[key-bindings]\n\"Mod+Foo\" = { action = \"quit\" }\n";
+    let (judge, asked) = flaky("Foo");
+    let mut trial = open_with(config, INCLUDE, judge);
+    trial.until("the failed question", |trial| says(trial, UNCHECKED));
+    add(&mut trial, "Mod+B", "quit");
+    assert!(says(&trial, UNCHECKED));
+    // Once more after the answer about `B`, and not without end.
+    assert_eq!(*asked.lock().unwrap(), 2);
+    assert_eq!(bound(&trial).len(), 2);
+}
+
+#[test]
+fn the_line_about_a_removal_follows_a_binding_that_comes_back_from_outside() {
+    let config = "[key-bindings]\n\"Mod+Q\" = { action = \"quit\" }\n";
+    let gone = "no longer binds Mod+Q";
+    let mut trial = open(config);
+    press(&mut trial, &row(0), REMOVE);
+    assert!(says(&trial, gone));
+    trial.outside(config, |trial| trial.shows("Mod+Q"));
+    assert!(!says(&trial, gone));
+    // The same keys in another spelling.
+    press(&mut trial, &row(0), REMOVE);
+    let other = "[key-bindings]\n\"Super+Q\" = { action = \"quit\" }\n";
+    trial.outside(other, |trial| trial.shows("Super+Q"));
+    assert!(!says(&trial, gone));
+    assert!(says(
+        &trial,
+        "Mod+Q was removed. Super+Q, which has the same keys, stays."
+    ));
 }
 
 #[test]

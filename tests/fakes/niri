@@ -4,5 +4,7 @@
 [ "$#" = 3 ] && [ "$1 $2" = "validate -c" ] || exit 2
 case "$(cat "$3")" in
     crash) exit 3 ;;
+    # The same process, so that ending this one ends the wait too.
+    hang) exec sleep 60 ;;
     *'"Foo"'*) exit 1 ;;
 esac
