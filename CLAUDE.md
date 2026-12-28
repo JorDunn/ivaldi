@@ -40,7 +40,7 @@ cargo fmt --check                           # CI gate
   you rely on a widget's behavior.
 - Style against the theme's roles, through libmidgard's helpers. Never write a color or a
   size in this repo. If a helper or token is missing, file a `theme-request` issue in
-  `JorDunn/libmidgard`.
+  `MidgardDesktop/libmidgard`.
 - Every control works from the keyboard and shows its focus.
 - File reads, image decoding and saves stay off the UI thread. A failed save shows a
   message, and the page goes back to the real value.

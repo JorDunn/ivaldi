@@ -11,7 +11,7 @@ pkgver=@PKGVER@
 pkgrel=1
 pkgdesc='Customize the Midgard desktop'
 arch=('x86_64' 'aarch64')
-url='https://github.com/JorDunn/ivaldi'
+url='https://github.com/MidgardDesktop/ivaldi'
 license=('MIT OR Apache-2.0')
 # The window loads libxkbcommon, wayland and the Vulkan loader when it opens, so they do
 # not show in the program's list of linked libraries.

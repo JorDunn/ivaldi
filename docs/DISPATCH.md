@@ -5,9 +5,9 @@ lives in the `github-orchestrator` skill; keep only this repo's facts here.
 
 ## Board
 
--   Owner: JorDunn
--   Project: 2
--   Repo: JorDunn/ivaldi
+-   Owner: MidgardDesktop
+-   Project: 1
+-   Repo: MidgardDesktop/ivaldi
 -   Promotion: epic
 -   Waiting: #5
 
@@ -76,9 +76,9 @@ complete. -->
 
 | Repo                 | Path                           | Worked by          |
 | -------------------- | ------------------------------ | ------------------ |
-| `JorDunn/libmidgard` | `~/Developer/saola-theme`      | `saola-theme`      |
-| `JorDunn/vordr`      | `~/Developer/saola-session`    | `saola-session`    |
-| `JorDunn/gleipnir`   | `~/Developer/saola-lockscreen` | `saola-lockscreen` |
+| `MidgardDesktop/libmidgard` | `~/Developer/saola-theme`      | `saola-theme`      |
+| `MidgardDesktop/vordr`      | `~/Developer/saola-session`    | `saola-session`    |
+| `MidgardDesktop/gleipnir`   | `~/Developer/saola-lockscreen` | `saola-lockscreen` |
 
 ## Release notes
 

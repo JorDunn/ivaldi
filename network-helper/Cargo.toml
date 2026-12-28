@@ -5,7 +5,7 @@ name = "ivaldi-network-helper"
 version = "0.0.0"
 edition = "2024"
 description = "The system service that saves Midgard's network settings"
-repository = "https://github.com/JorDunn/ivaldi"
+repository = "https://github.com/MidgardDesktop/ivaldi"
 license = "MIT OR Apache-2.0"
 publish = false
 
