@@ -35,7 +35,7 @@ impl Judge {
     /// The niri at this path, or on the `PATH`.
     pub fn program(niri: impl Into<PathBuf>) -> Self {
         let niri = niri.into();
-        Self::new(move |names| validate(&niri, &config(names)))
+        Self::new(move |names| validate(&niri, &config(names), LIMIT))
     }
 
     /// `accepts` stands in for niri. For tests.
@@ -55,8 +55,8 @@ fn config(names: &[String]) -> String {
     format!("binds {{\n{}}}\n", lines.collect::<String>())
 }
 
-/// Whether `niri validate` accepts `config`.
-fn validate(niri: &PathBuf, config: &str) -> Result<bool, String> {
+/// Whether `niri validate` accepts `config`. It is ended when it takes longer than `limit`.
+fn validate(niri: &PathBuf, config: &str, limit: Duration) -> Result<bool, String> {
     let failed = |error| format!("niri validate failed: {error}");
     let mut child = Command::new(niri)
         .args(["validate", "-c", "/dev/stdin"])
@@ -75,7 +75,7 @@ fn validate(niri: &PathBuf, config: &str) -> Result<bool, String> {
             // One that ends early has answered.
             input.map(|mut input| input.write_all(config.as_bytes()))
         });
-        let end = Instant::now() + LIMIT;
+        let end = Instant::now() + limit;
         let answer = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),

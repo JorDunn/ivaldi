@@ -120,6 +120,16 @@ fn the_program_gets_the_names_on_its_standard_input() {
 
 #[test]
 fn a_program_that_fails_in_another_way_is_no_answer() {
-    let error = validate(&stand_in(), "crash").unwrap_err();
+    let error = validate(&stand_in(), "crash", LIMIT).unwrap_err();
     assert!(error.contains("niri validate failed"), "{error}");
+}
+
+#[test]
+fn a_program_that_hangs_is_ended_and_said_to_be_too_slow() {
+    let start = Instant::now();
+    let limit = Duration::from_millis(200);
+    let error = validate(&stand_in(), "hang", limit).unwrap_err();
+    assert_eq!(error, "niri validate did not end in time");
+    // It sleeps for a minute, and `validate` waits for it to end.
+    assert!(start.elapsed() < LIMIT / 2, "{:?}", start.elapsed());
 }

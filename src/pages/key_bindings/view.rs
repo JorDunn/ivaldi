@@ -72,7 +72,8 @@ fn body<'a>(page: &'a KeyBindings, theme: &'a Theme) -> Element<'a, Message> {
         .rows
         .is_empty()
         .then_some("No key bindings are set here, so only those of your niri config apply.");
-    let status = page.status.as_deref().or(none);
+    let removal = page.removal.as_ref().map(|removal| removal.said.as_str());
+    let status = removal.or(none);
     let status = status.map(|status| {
         container(wrapped(text::secondary(theme, CHROME, status)))
             .padding(Padding::ZERO.bottom(theme.sizes.gap_tight))
@@ -196,8 +197,8 @@ fn draft<'a>(page: &'a KeyBindings, theme: &'a Theme, editor: &'a Editor) -> Ele
     let button = capture(button, waiting, Message::Pressed, Message::Capture(false));
     let keys = column![field, container(button).id(CAPTURE)].spacing(gap);
     let help = if waiting {
-        "Waiting for a key. Escape, Tab or a click stops it. Nothing happens for keys that niri \
-         takes itself, such as those that are bound already: type them."
+        "Waiting for a key. Escape, Tab or a click stops it. Type keys that are bound \
+         already: if you press them, niri runs their binding, which can also close this window."
             .to_owned()
     } else if editor.nameless {
         "The name of that key cannot be told. Type it, as wev or xkbcli shows it.".to_owned()
