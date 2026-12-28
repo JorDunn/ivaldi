@@ -15,7 +15,8 @@ pub const EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 
 /// The most bytes and the most pixels on a side that the login screen takes: the limits
 /// of Modgud, which shows the image. A file or a side of exactly this size is taken.
-const LOGIN_MAX_BYTES: u64 = 16 * 1024 * 1024;
+const LOGIN_MAX_MIB: u64 = 16;
+const LOGIN_MAX_BYTES: u64 = LOGIN_MAX_MIB * 1024 * 1024;
 const LOGIN_MAX_SIDE: u32 = 7680;
 
 /// The pixels of the image in `file`, upright, in RGBA, scaled down to fit in `within`.
@@ -71,17 +72,34 @@ fn damaged(error: ImageError) -> String {
     }
 }
 
+/// Why the login screen does not take an image as it is.
+#[derive(Clone, Debug)]
+pub enum Refusal {
+    /// It is over a limit. The session app may still make a smaller copy of it.
+    Large(String),
+    /// It cannot be read as an image of a format that Midgard reads, so no copy is made.
+    Unusable(String),
+}
+
+impl From<String> for Refusal {
+    fn from(reason: String) -> Self {
+        Self::Unusable(reason)
+    }
+}
+
 /// Whether the login screen takes the image in `file`. Reads the size of the file and the
 /// dimensions, not the pixels.
-fn login_limits(file: &Path) -> Result<(), String> {
+fn login_limits(file: &Path) -> Result<(), Refusal> {
     // First, because the reader of a JPEG takes the whole file into memory.
     if size_of_file(file)? > LOGIN_MAX_BYTES {
-        return Err("it is over 16 MiB".to_owned());
+        return Err(Refusal::Large(format!("it is over {LOGIN_MAX_MIB} MiB")));
     }
     let (width, height) = open(file)?.into_dimensions().map_err(damaged)?;
     match width.max(height) <= LOGIN_MAX_SIDE {
         true => Ok(()),
-        false => Err(format!("it is over {LOGIN_MAX_SIDE} pixels on a side")),
+        false => Err(Refusal::Large(format!(
+            "it is over {LOGIN_MAX_SIDE} pixels on a side"
+        ))),
     }
 }
 
@@ -110,20 +128,22 @@ pub async fn check(path: String) -> Result<String, String> {
 pub async fn check_login(path: String) -> Result<String, String> {
     match login_refusal(PathBuf::from(&path)).await {
         None => Ok(path),
-        Some(reason) => Err(format!("{path} was not set as the login image: {reason}.")),
+        Some(Refusal::Large(reason) | Refusal::Unusable(reason)) => {
+            Err(format!("{path} was not set as the login image: {reason}."))
+        }
     }
 }
 
-/// Why the login screen would not take the image in `file`, if it would not.
-pub async fn login_refusal(file: PathBuf) -> Option<String> {
+/// Why the login screen does not take the image in `file` as it is, if it does not.
+pub async fn login_refusal(file: PathBuf) -> Option<Refusal> {
     apart(file, login_limits).await.err()
 }
 
 /// Runs `read` on `file`, on a thread of its own.
-async fn apart(
+async fn apart<E: From<String> + Send + 'static>(
     file: PathBuf,
-    read: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
-) -> Result<(), String> {
+    read: impl FnOnce(&Path) -> Result<(), E> + Send + 'static,
+) -> Result<(), E> {
     let (answer, wait) = oneshot::channel();
     let started = thread::Builder::new()
         .name("wallpaper".to_owned())
@@ -131,9 +151,11 @@ async fn apart(
             let _ = answer.send(read(&file));
         });
     match started {
-        Ok(_) => wait
-            .await
-            .unwrap_or_else(|_| Err("the program made a mistake while it read it".to_owned())),
-        Err(error) => Err(format!("no thread could start to read it: {error}")),
+        Ok(_) => wait.await.unwrap_or_else(|_| {
+            Err("the program made a mistake while it read it"
+                .to_owned()
+                .into())
+        }),
+        Err(error) => Err(format!("no thread could start to read it: {error}").into()),
     }
 }

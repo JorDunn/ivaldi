@@ -31,7 +31,8 @@ chosen, and the lock screen at the next lock. The page says when `[lockscreen]` 
 `wallpaper` of its own, which the lock screen then uses instead.
 
 The same page sets the image of the login screen. A switch, `use_on_login_screen`, gives the
-login screen the wallpaper too. **Choose login image** sets an image of its own,
+login screen the wallpaper too; without a wallpaper it can only be turned off, and the page
+says that a wallpaper chosen while it is on also goes there. **Choose login image** sets an image of its own,
 `login_screen_path`, which the login screen uses even when the switch is off, and
 **Remove login image** clears it. A login image must be JPEG, PNG or WebP, at most 16 MiB
 and at most 7680 pixels on each side; the page also says when the image in force for the

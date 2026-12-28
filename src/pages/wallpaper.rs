@@ -19,7 +19,7 @@ use midgard::widget::{self, BannerStatus, Thumbnail, text};
 use midgard::{Chrome, Icon, Theme, style};
 use midgard_config::Wallpaper as Shared;
 
-use self::picture::EXTENSIONS;
+use self::picture::{EXTENSIONS, Refusal};
 use super::Page;
 use super::form::view::press;
 use crate::file_picker::{self, Want};
@@ -81,7 +81,7 @@ pub struct Wallpaper {
     scale: f32,
     /// The image that the login screen gets, and why it would not take it. No reason
     /// while the file is being read, too.
-    login_check: Option<(PathBuf, Option<String>)>,
+    login_check: Option<(PathBuf, Option<Refusal>)>,
     /// What the open picker, or the read of the chosen file, is for.
     choosing: Option<Purpose>,
     /// Why the last choice was not taken, and what it was for.
@@ -199,8 +199,8 @@ pub enum Message {
     /// The chosen file was read: its path, or why it is refused.
     Checked(Purpose, Result<String, String>),
     Preview(PathBuf, Thumbnail),
-    /// Why the login screen would not take its image, if it would not.
-    LoginChecked(PathBuf, Option<String>),
+    /// Why the login screen does not take its image as it is, if it does not.
+    LoginChecked(PathBuf, Option<Refusal>),
     Remove(Purpose),
     UseOnLogin(bool),
     /// The user has read why the settings were not read or saved.
@@ -459,8 +459,9 @@ impl Wallpaper {
     /// The part about the login screen.
     fn login<'a>(&'a self, theme: &'a Theme, shown: &'a Shared) -> Element<'a, Message> {
         let on = shown.use_on_login_screen;
-        // Without a wallpaper there is nothing for the switch to turn on or off.
-        let usable = shown.path.is_some();
+        // Without a wallpaper the switch cannot be turned on. One that is on already can be
+        // turned off, so that the next wallpaper is not copied.
+        let usable = shown.path.is_some() || on;
         let control: Element<'a, Message> = toggler(on)
             .style(style::toggles::toggler(theme, CHROME))
             .on_toggle_maybe(usable.then_some(Message::UseOnLogin))
@@ -478,8 +479,20 @@ impl Wallpaper {
         ]
         .spacing(theme.sizes.pill_gap)
         .align_y(Center);
-        let why_not =
-            (!usable).then(|| line(theme, "Choose a wallpaper to use the switch.".to_owned()));
+        let without = shown.path.is_none().then(|| {
+            let words = match (on, &shown.login_screen_path) {
+                (false, _) => "Choose a wallpaper to use the switch.",
+                (true, None) => {
+                    "The switch is on: a wallpaper that you choose now also goes to the login \
+                     screen."
+                }
+                (true, Some(_)) => {
+                    "The switch is on: if you remove the login image, a wallpaper that you \
+                     choose also goes to the login screen."
+                }
+            };
+            line(theme, words.to_owned())
+        });
         // The library decides which image applies.
         let words = match shown.login_screen_image() {
             Some(image) if shown.login_screen_path.is_some() => format!(
@@ -489,19 +502,22 @@ impl Wallpaper {
             Some(image) => format!("The login screen uses {}", image.display()),
             None => "The login screen shows no image of yours.".to_owned(),
         };
-        let over = self
+        let trouble = self
             .login_check
             .as_ref()
-            .and_then(|(_, reason)| reason.as_ref())
-            .map(|reason| {
-                line(
-                    theme,
-                    format!(
-                        "This image is outside the limits for a login image: {reason}. The limits \
-                         are JPEG, PNG or WebP, at most 16 MiB and at most 7680 pixels on each \
-                         side."
+            .and_then(|(_, refusal)| refusal.as_ref())
+            .map(|refusal| {
+                let words = match refusal {
+                    Refusal::Large(reason) => format!(
+                        "This image is over the limits for a login image: {reason}. A smaller \
+                         copy of it may still be made for the login screen."
                     ),
-                )
+                    Refusal::Unusable(reason) => format!(
+                        "This image cannot be copied for the login screen: {reason}. If an older \
+                         copy of it is there, it stays."
+                    ),
+                };
+                line(theme, words)
             });
         let actions = self.actions(
             theme,
@@ -509,9 +525,9 @@ impl Wallpaper {
             ["Choose login image", "Remove login image"],
         );
         column![switch]
-            .push(why_not)
+            .push(without)
             .push(line(theme, words))
-            .push(over)
+            .push(trouble)
             .push(actions)
             .push(line(
                 theme,

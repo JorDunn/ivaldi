@@ -401,6 +401,10 @@ fn sized(dir: &Path, name: &str, width: u32, height: u32, bytes: Option<u64>) ->
     file.to_str().unwrap().to_owned()
 }
 
+/// Said of an image that is too large, which the session app still makes smaller.
+const OVER: &str = "over the limits";
+const SMALLER: &str = "A smaller copy of it may still be made for the login screen.";
+
 const MOST_BYTES: u64 = 16 * 1024 * 1024;
 
 #[test]
@@ -449,7 +453,7 @@ fn an_image_at_the_limits_of_the_login_screen_is_saved() {
         choose_login(&mut trial, &answers, &file);
         assert!(trial.config().contains(&file), "{file}");
         assert!(!says(&trial, "was not set"), "{file}");
-        assert!(!says(&trial, "outside the limits"), "{file}");
+        assert!(!says(&trial, OVER), "{file}");
     }
 }
 
@@ -462,18 +466,19 @@ fn a_wallpaper_over_the_limits_is_named_only_while_the_login_screen_gets_it() {
         let (mut trial, answers) = open("");
         let file = sized(trial.dir.path(), name, width, 1, bytes);
         choose(&mut trial, &answers, Ok(Some(file.clone())));
-        assert!(!says(&trial, "outside the limits"), "{name}");
+        assert!(!says(&trial, OVER), "{name}");
         switch(&mut trial);
-        assert!(says(&trial, "outside the limits"), "{name}");
+        assert!(says(&trial, OVER), "{name}");
         assert!(says(&trial, reason), "{name}");
+        assert!(says(&trial, SMALLER), "{name}");
         // A login image of its own takes its place.
         let login = png(trial.dir.path(), "login.png");
         choose_login(&mut trial, &answers, &login);
-        assert!(!says(&trial, "outside the limits"), "{name}");
+        assert!(!says(&trial, OVER), "{name}");
         trial.click(REMOVE_LOGIN);
-        assert!(says(&trial, "outside the limits"), "{name}");
+        assert!(says(&trial, OVER), "{name}");
         switch(&mut trial);
-        assert!(!says(&trial, "outside the limits"), "{name}");
+        assert!(!says(&trial, OVER), "{name}");
     }
 }
 
@@ -505,4 +510,69 @@ fn a_refused_login_image_is_closed_back_to_its_buttons() {
     answers.borrow_mut().push_back(Ok(Some(login.clone())));
     trial.window.key(Named::Enter);
     assert!(trial.config().contains(&login));
+}
+
+const STILL_ON: &str = "The switch is on: a wallpaper that you choose now also goes to the login \
+     screen.";
+const ON_BEHIND_ITS_OWN: &str = "The switch is on: if you remove the login image, a wallpaper \
+     that you choose also goes to the login screen.";
+const NEEDS_ONE: &str = "Choose a wallpaper to use the switch.";
+
+/// The switch is on and there is no wallpaper: the page says what a choice would do, and the
+/// switch can be turned off, but not on again.
+fn turns_off_and_not_on(trial: &mut Trial) {
+    assert!(says(trial, STILL_ON));
+    assert!(!says(trial, NEEDS_ONE));
+    switch(trial);
+    let off = trial.config();
+    assert!(off.contains("use_on_login_screen = false"));
+    assert!(!says(trial, STILL_ON));
+    assert!(says(trial, NEEDS_ONE));
+    switch(trial);
+    assert_eq!(trial.config(), off);
+}
+
+#[test]
+fn a_switch_that_the_file_has_on_without_a_wallpaper_says_so_and_can_be_turned_off() {
+    let (mut trial, _) = open("[wallpaper]\nuse_on_login_screen = true\n");
+    turns_off_and_not_on(&mut trial);
+}
+
+#[test]
+fn removing_the_wallpaper_with_the_switch_on_says_that_it_stays_on() {
+    let (mut trial, _) = open(&format!("{WITH_FIRST}use_on_login_screen = true\n"));
+    assert!(!says(&trial, STILL_ON));
+    trial.click(REMOVE);
+    turns_off_and_not_on(&mut trial);
+}
+
+#[test]
+fn a_login_image_of_its_own_is_what_stands_between_a_new_wallpaper_and_the_login_screen() {
+    let (mut trial, answers) = open("[wallpaper]\nuse_on_login_screen = true\n");
+    let login = png(trial.dir.path(), "login.png");
+    choose_login(&mut trial, &answers, &login);
+    assert!(says(&trial, ON_BEHIND_ITS_OWN));
+    assert!(!says(&trial, STILL_ON));
+}
+
+#[test]
+fn an_image_that_cannot_be_copied_is_not_called_too_large() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = dir.path().join("notes.png");
+    fs::write(&text, "not an image").unwrap();
+    for (file, reason) in [
+        (dir.path().join("gone.png"), "cannot be read"),
+        (dir.path().to_owned(), "not a file"),
+        (text, "not a JPEG, PNG or WebP image"),
+    ] {
+        let file = file.to_str().unwrap();
+        let (mut trial, _) = open(&format!("[wallpaper]\nlogin_screen_path = \"{file}\"\n"));
+        trial.until("the check", |trial| says(trial, reason));
+        assert!(says(
+            &trial,
+            "This image cannot be copied for the login screen"
+        ));
+        assert!(says(&trial, "If an older copy of it is there, it stays."));
+        assert!(!says(&trial, OVER) && !says(&trial, SMALLER), "{file}");
+    }
 }
