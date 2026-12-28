@@ -323,6 +323,137 @@ fn a_change_of_the_offset_or_blur_keeps_the_palette_color() {
     });
 }
 
+/// A theme whose overlay shadow is `wrote`, with the focus on the control of it that is
+/// `tabs` stops after the choice.
+fn on_shadow(dir: &Path, wrote: &str, tabs: usize) -> (Open, Keyboard, String) {
+    let own = format!("{OWN}\n[grounds.light.elevation.overlay]\nshadow = {wrote}\n");
+    let mut open = with(dir, &own);
+    light(&mut open);
+    let mut keys = Keyboard::sized(TALL);
+    tab_to(&mut keys, &open, OVERLAY);
+    keys.tab(&open, tabs);
+    (open, keys, own)
+}
+
+#[test]
+fn a_change_of_the_offset_leaves_a_blur_past_the_slider_as_it_was() {
+    isolated(|dir| {
+        let wrote = r##"{ color = "#102030", y = 4, blur = -4 } # mine"##;
+        let (mut open, mut keys, own) = on_shadow(dir, wrote, 3);
+        keys.press(&mut open, Named::ArrowRight);
+        saved(&mut open);
+        assert!(open.page.themes.error().is_none());
+        assert_eq!(user_theme(&open, "mine"), own.replace("y = 4", "y = 5"));
+    });
+}
+
+#[test]
+fn a_change_of_the_blur_leaves_an_offset_past_the_slider_as_it_was() {
+    isolated(|dir| {
+        let wrote = r##"{ color = "#102030", y = 100, blur = 8 }"##;
+        let (mut open, mut keys, own) = on_shadow(dir, wrote, 4);
+        keys.press(&mut open, Named::ArrowRight);
+        saved(&mut open);
+        assert!(open.page.themes.error().is_none());
+        assert_eq!(
+            user_theme(&open, "mine"),
+            own.replace("blur = 8", "blur = 9")
+        );
+    });
+}
+
+#[test]
+fn a_change_of_the_color_leaves_the_offset_and_the_blur_as_they_were() {
+    isolated(|dir| {
+        let wrote = r##"{ color = "#102030", y = 100.123456, blur = -4 }"##;
+        let (mut open, mut keys, own) = on_shadow(dir, wrote, 2);
+        keys.key(&mut open, Named::Enter);
+        keys.key(&mut open, Named::ArrowUp);
+        keys.key(&mut open, Named::Enter);
+        saved(&mut open);
+        assert!(open.page.themes.error().is_none());
+        let color = written(&open, &format!("{OVERLAY}.color")).unwrap();
+        let color = color.as_str().unwrap();
+        assert_ne!(color, "#102030");
+        assert_eq!(user_theme(&open, "mine"), own.replace("#102030", color));
+    });
+}
+
+#[test]
+fn a_shadow_that_is_given_back_is_as_it_was_taken_away() {
+    isolated(|dir| {
+        let wrote = r##"{ color = "#102030", y = 100, blur = -4 }"##;
+        let (mut open, mut keys, _) = on_shadow(dir, wrote, 0);
+        keys.press(&mut open, Named::ArrowLeft);
+        saved(&mut open);
+        keys.press(&mut open, Named::ArrowRight);
+        saved(&mut open);
+        assert_eq!(written(&open, OVERLAY), Some(shadow("#102030", 100, -4)));
+    });
+}
+
+#[test]
+fn a_shadow_under_its_own_header_over_none_cannot_be_reset() {
+    isolated(|dir| {
+        let own = format!(
+            "{OWN}\n[grounds.light.elevation.popover.shadow]\ncolor = \"#102030\"\ny = 4\nblur = 8\n"
+        );
+        let mut open = with(dir, &own);
+        light(&mut open);
+        let path = "grounds.light.elevation.popover.shadow";
+        reset(&mut open, path);
+        saved(&mut open);
+        assert!(open.page.themes.error().is_some());
+        assert_eq!(user_theme(&open, "mine"), own);
+    });
+}
+
+#[test]
+fn a_radius_slider_has_the_usual_radii_and_then_the_pill() {
+    isolated(|dir| {
+        let mut open = mine(dir);
+        part(&mut open, Part::Corners);
+        let path = "geometry.radius.card";
+        let mut keys = Keyboard::sized(TALL);
+        tab_to(&mut keys, &open, path);
+        for (pressed, says) in [
+            (Named::End, "999 px"),
+            (Named::ArrowLeft, "64 px"),
+            (Named::ArrowRight, "999 px"),
+            (Named::PageDown, "64 px"),
+            (Named::Home, "0 px"),
+        ] {
+            keys.press(&mut open, pressed);
+            assert_row(&open, path, &[says]);
+        }
+        saved(&mut open);
+
+        // A pointer in the middle of the slider.
+        let at = keys.focused(&open).center();
+        let messages = keys.with(&open, |ui, renderer| {
+            let mut messages = Vec::new();
+            let button = mouse::Button::Left;
+            let events = [
+                Input::Mouse(mouse::Event::ButtonPressed(button)),
+                Input::Mouse(mouse::Event::ButtonReleased(button)),
+            ];
+            let cursor = mouse::Cursor::Available(at);
+            let null = &mut clipboard::Null;
+            let _ = ui.update(&events, cursor, renderer, null, &mut messages);
+            messages
+        });
+        for message in messages {
+            open.update(message);
+        }
+        saved(&mut open);
+        let chosen = written(&open, path).and_then(|value| value.as_integer());
+        assert!(
+            chosen.is_some_and(|chosen| (28..=38).contains(&chosen)),
+            "{chosen:?}"
+        );
+    });
+}
+
 #[test]
 fn a_shadow_that_the_user_wrote_as_a_table_of_its_own_changes_in_place() {
     isolated(|dir| {

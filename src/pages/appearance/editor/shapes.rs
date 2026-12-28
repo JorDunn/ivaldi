@@ -71,37 +71,58 @@ const LEVELS: [(&str, &str); 3] = [
 
 const SHADOWS: &[(bool, &str)] = &[(false, "None"), (true, "Shadow")];
 
-/// The largest radius that a slider reaches, which is what a theme writes for a pill. The
-/// library has no largest one.
-const MAX_RADIUS: f64 = 999.0;
-
-/// Midgard's floor for the focus ring and the border of the focused window. The library
-/// warns under it, and exports no constant for it.
+// The limits of what this editor writes. libmidgard 2.6.0 exports none of them, so they
+// are here until it does, and this repo has no other copy:
+//
+// - `RING_FLOOR` is its private `RING_MIN_PX`: it warns about a ring under it.
+// - `MAX_BLUR` is its private `MAX_SHADOW_BLUR`: it refuses a theme over it.
+// - `PILL` is what its themes write for a pill. It has no largest radius.
+//
+// The others are this editor's own, well inside the 1000 that the library refuses over.
 const RING_FLOOR: f64 = 2.0;
+const MAX_BLUR: f64 = 200.0;
+const PILL: f64 = 999.0;
+/// Where the pixels of a radius end on its slider. One more step is the pill, so that a
+/// pointer can choose the usual radii.
+const MAX_RADIUS: f64 = 64.0;
+const MAX_STROKE: f64 = 8.0;
+const MAX_OFFSET: f64 = 64.0;
 
-/// The library refuses a blur over 200 and an offset over 1000, and exports neither. The
-/// slider of the offset stops long before that.
 const BLUR: Range = Range {
     min: 0.0,
-    max: 200.0,
+    max: MAX_BLUR,
     step: 1.0,
+    beyond: None,
 };
 const OFFSET: Range = Range {
-    min: -64.0,
-    max: 64.0,
+    min: -MAX_OFFSET,
+    max: MAX_OFFSET,
     step: 1.0,
+    beyond: None,
 };
 
 /// The limits of the radius or stroke under `key`. `None` for another key.
 pub(super) fn range(key: &Key) -> Option<Range> {
     let names: Vec<&str> = key.names().collect();
-    let range = |min, max, step| Some(Range { min, max, step });
+    let range = |min, max, step| {
+        Some(Range {
+            min,
+            max,
+            step,
+            beyond: None,
+        })
+    };
     match names.as_slice() {
-        ["geometry", "radius", _] => range(0.0, MAX_RADIUS, 1.0),
-        ["geometry", "stroke", "ring" | "window_border"] => range(RING_FLOOR, 8.0, 0.5),
-        ["geometry", "stroke", "ring_offset"] => range(-8.0, 8.0, 0.5),
+        ["geometry", "radius", _] => Some(Range {
+            min: 0.0,
+            max: MAX_RADIUS,
+            step: 1.0,
+            beyond: Some(PILL),
+        }),
+        ["geometry", "stroke", "ring" | "window_border"] => range(RING_FLOOR, MAX_STROKE, 0.5),
+        ["geometry", "stroke", "ring_offset"] => range(-MAX_STROKE, MAX_STROKE, 0.5),
         ["geometry", "stroke", "icon"] => range(0.5, 4.0, 0.25),
-        ["geometry", "stroke", _] => range(0.0, 8.0, 0.5),
+        ["geometry", "stroke", _] => range(0.0, MAX_STROKE, 0.5),
         _ => None,
     }
 }
@@ -120,10 +141,12 @@ pub fn is_shadow(key: &Key) -> bool {
     is_shape(key) && key.names().last() == Some("shadow")
 }
 
-/// The value to save for `key`: the offset and the blur of a shadow inside their limits.
+/// The value to save for `key`, where `now` is the value in force: the offset or the blur
+/// that a change of a shadow gives is brought inside its limits. What the change leaves
+/// alone stays as it is, also past the limits, and so does a shadow that is given back.
 /// `None` for a shadow that is neither `"none"` nor a whole one. Other keys keep their
 /// value.
-pub fn limited_shadow(key: &Key, value: Value) -> Option<Value> {
+pub fn limited_shadow(key: &Key, value: Value, now: &Value) -> Option<Value> {
     if !is_shadow(key) || value.as_str() == Some("none") {
         return Some(value);
     }
@@ -132,19 +155,19 @@ pub fn limited_shadow(key: &Key, value: Value) -> Option<Value> {
     };
     shadow.get("color")?.as_str()?;
     for (name, range) in [("y", OFFSET), ("blur", BLUR)] {
-        let value = limited(range, shadow.get(name)?)?;
-        shadow.insert(name.to_owned(), value);
+        let chosen = shadow.get(name)?;
+        let was = now.as_table();
+        if was.is_some_and(|was| was.get(name) != Some(chosen)) {
+            let value = limited(range, chosen)?;
+            shadow.insert(name.to_owned(), value);
+        }
     }
     Some(Value::Table(shadow))
 }
 
-/// A shadow as a theme file would have it, with this color.
-fn shadow_value(color: String, y: f32, blur: f32) -> Value {
-    let entries = [
-        ("color", Value::String(color)),
-        ("y", exact(y)),
-        ("blur", exact(blur)),
-    ];
+/// A shadow as a theme file would have it.
+fn shadow_value(color: String, y: Value, blur: Value) -> Value {
+    let entries = [("color", Value::String(color)), ("y", y), ("blur", blur)];
     Value::Table(
         entries
             .into_iter()
@@ -168,16 +191,23 @@ fn level_key(ground: &str, level: &str, of: &str) -> Key {
     Key::new(["grounds", ground, "elevation", level, of])
 }
 
-/// The shadow that the apps draw for a level. Its color is the one that a file writes, so
-/// that a reference to the palette stays one.
+/// The shadow that the apps draw for a level, with each part as a file writes it, so that
+/// a reference to the palette stays one and a number keeps all its places.
 fn shadow_of(written: &Written, ground: &str, name: &str) -> Option<Value> {
     let Some(Shadow { color, y, blur }) = level(written, ground, name)?.shadow else {
         return Some(Value::String("none".to_owned()));
     };
     let shadow = level_key(ground, name, "shadow");
-    let key = Key::new(shadow.names().chain(["color"]));
-    let wrote = written.source(&key).1.and_then(Value::as_str);
-    let color = wrote.map_or_else(|| color.to_string(), str::to_owned);
+    let wrote = |part: &str| {
+        let key = Key::new(shadow.names().chain([part]));
+        written.source(&key).1.cloned()
+    };
+    let color = match wrote("color") {
+        Some(Value::String(color)) => color,
+        _ => color.to_string(),
+    };
+    let y = wrote("y").unwrap_or_else(|| exact(y));
+    let blur = wrote("blur").unwrap_or_else(|| exact(blur));
     Some(shadow_value(color, y, blur))
 }
 
@@ -385,8 +415,8 @@ fn restored(view: &View, ground: &str, key: &Key) -> Option<Value> {
         let shadow = Theme::index(mode).shell.elevation.overlay.shadow?;
         Some(shadow_value(
             shadow.color.to_string(),
-            shadow.y,
-            shadow.blur,
+            exact(shadow.y),
+            exact(shadow.blur),
         ))
     };
     removed.cloned().or_else(other).or_else(index)

@@ -91,10 +91,11 @@ Midgard's floor of 13; a line height goes from 0.5 to 3. Tracking is saved, but 
 not draw it yet. These values are saved and reset as the colors are.
 
 Under **Corners, strokes and shadows**, it has every corner radius and stroke width, and for
-each ground the shadow and outline of popovers, overlays and windows. A shadow is **None**, or
-a color, offset and blur, and **Reset** takes back all of it. The focus ring and the border of
-the focused window stay at 2 or more. A shadow that your file writes under a table header of
-its own cannot be set to **None** there; the page shows why.
+each ground the shadow and outline of popovers, overlays and windows. A radius slider goes to
+64, and one more step is 999, which gives a pill. A shadow is **None**, or a color, offset and
+blur, and **Reset** takes back all of it. The focus ring and the border of the focused window
+stay at 2 or more. A shadow that your file writes under a table header of its own cannot be
+set to **None** there, nor reset where the base theme has no shadow; the page shows why.
 
 A search field above the page list finds pages by title and by keyword. Everything works
 from the keyboard:

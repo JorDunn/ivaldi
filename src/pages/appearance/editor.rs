@@ -200,6 +200,8 @@ struct Range {
     min: f64,
     max: f64,
     step: f64,
+    /// A value far over `max`, which is one more step of the slider.
+    beyond: Option<f64>,
 }
 
 /// A number as a theme file would have it: a whole one without a point.
@@ -225,15 +227,25 @@ fn exact(value: f32) -> Value {
 }
 
 /// `value` as a number inside `range`. `None` for what is not a finite number.
-fn limited(Range { min, max, .. }: Range, value: &Value) -> Option<Value> {
+fn limited(
+    Range {
+        min, max, beyond, ..
+    }: Range,
+    value: &Value,
+) -> Option<Value> {
     let chosen = as_number(value).filter(|chosen| chosen.is_finite())?;
-    Some(number(chosen.clamp(min, max)))
+    Some(number(chosen.clamp(min, beyond.unwrap_or(max))))
 }
 
 /// A slider for a number, which is one stop of the Tab key, and the number beside it.
 fn number_control(
     theme: &Theme,
-    Range { min, max, step }: Range,
+    Range {
+        min,
+        max,
+        step,
+        beyond,
+    }: Range,
     now: Option<f64>,
     unit: &'static str,
     set: impl Fn(Value) -> Message + Clone + 'static,
@@ -241,9 +253,12 @@ fn number_control(
     let now = now.unwrap_or(min);
     // The slider counts in steps, so that it lands on round numbers.
     let at = move |value: f64| (value / step).round() as i32;
+    let last = at(max) + i32::from(beyond.is_some());
+    let position = if now > max { last } else { at(now.max(min)) };
     let by_slider = set.clone();
-    let control = slider(at(min)..=at(max), at(now.clamp(min, max)), move |steps| {
-        by_slider(number(f64::from(steps) * step))
+    let control = slider(at(min)..=last, position, move |steps| {
+        let value = beyond.filter(|_| steps > at(max));
+        by_slider(number(value.unwrap_or_else(|| f64::from(steps) * step)))
     })
     .width(Fill)
     .style(style::slider::rest(theme, CHROME));
@@ -254,10 +269,16 @@ fn number_control(
             Named::PageDown => now - 10.0 * step,
             Named::PageUp => now + 10.0 * step,
             Named::Home => min,
-            Named::End => max,
+            Named::End => beyond.unwrap_or(max),
             _ => return None,
         };
-        Some(set(number(next.clamp(min, max))))
+        // From over `max` a step down comes to `max`, and a step up goes beyond it.
+        let next = match next {
+            next if next <= max => next.max(min),
+            next if next < now => max,
+            _ => beyond.unwrap_or(max),
+        };
+        Some(set(number(next)))
     });
     let says = match number(now) {
         Value::Integer(whole) => format!("{whole}{unit}"),
@@ -554,7 +575,10 @@ impl Editor {
                 // A number out of its limits is brought inside them, or dropped.
                 let value = match types::range(&key).or_else(|| shapes::range(&key)) {
                     Some(range) => limited(range, &value),
-                    None => shapes::limited_shadow(&key, value),
+                    None => row.as_ref().and_then(|row| {
+                        let now = self.values.shown(&theme, &key).unwrap_or(&row.drawn);
+                        shapes::limited_shadow(&key, value, now)
+                    }),
                 };
                 if let (Some(row), Some(value)) = (row, value) {
                     // A shadow that is taken away can be given back.

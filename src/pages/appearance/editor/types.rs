@@ -50,7 +50,14 @@ const BAR_FLOOR: f64 = 13.0;
 /// The limits of the number under `key`. `None` for a key that holds no number.
 pub(super) fn range(key: &Key) -> Option<Range> {
     let names: Vec<&str> = key.names().collect();
-    let range = |min, max, step| Some(Range { min, max, step });
+    let range = |min, max, step| {
+        Some(Range {
+            min,
+            max,
+            step,
+            beyond: None,
+        })
+    };
     let largest = f64::from(MAX_TEXT_SIZE);
     match names.as_slice() {
         // The library refuses a size under 1 and over `MAX_TEXT_SIZE`.

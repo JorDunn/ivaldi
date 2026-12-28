@@ -103,15 +103,17 @@ fn own_theme<'a>(files: &'a Files, id: &str) -> Result<ThemeEdit<'a>, Error> {
     Ok(files.config.edit_theme(id))
 }
 
-/// A table that the file writes under a header of its own cannot be replaced or removed as
-/// one value, as a shadow can be in `[grounds.light.elevation.overlay.shadow]`. So when the
-/// library refuses the change, it is made again key by key in each table that the file has.
+/// A table that the file has is written key by key, so that what a change leaves alone stays
+/// as the user wrote it. It is removed as one value. The library refuses that for a table
+/// under a header of its own, as in `[grounds.light.elevation.overlay.shadow]`, so then it
+/// is removed key by key too.
 fn change(files: &Files, id: &str, changes: &[(Key, Option<toml::Value>)]) -> Result<(), Error> {
-    let mut saved = edit_of(files, id, changes)?.save();
+    let written = by_key(files, id, changes, false);
+    let mut saved = edit_of(files, id, &written)?.save();
     if matches!(saved, Err(ConfigError::Change { .. })) {
-        let by_key = by_key(files, id, changes);
-        if by_key != changes {
-            saved = edit_of(files, id, &by_key)?.save();
+        let removed = by_key(files, id, changes, true);
+        if removed != written {
+            saved = edit_of(files, id, &removed)?.save();
         }
     }
     saved.map(drop).map_err(|error| Error::Save(cause(error)))
@@ -129,12 +131,13 @@ fn edit_of<'a>(
     }))
 }
 
-/// `changes`, with each one of a key that the user's file has a table for split into one of
-/// each of its keys.
+/// `changes`, with each new value for a key that the user's file has a table for split into
+/// one for each of its keys, and with `removals` each removal of one too.
 fn by_key(
     files: &Files,
     id: &str,
     changes: &[(Key, Option<toml::Value>)],
+    removals: bool,
 ) -> Vec<(Key, Option<toml::Value>)> {
     let path = Catalog::discover_in(&files.env)
         .path(id)
@@ -156,7 +159,9 @@ fn by_key(
                 .iter()
                 .map(|(name, value)| (under(key, name), Some(value.clone())))
                 .collect(),
-            (Some(old), None) => old.keys().map(|name| (under(key, name), None)).collect(),
+            (Some(old), None) if removals => {
+                old.keys().map(|name| (under(key, name), None)).collect()
+            }
             _ => vec![(key.clone(), value.clone())],
         })
         .collect()
