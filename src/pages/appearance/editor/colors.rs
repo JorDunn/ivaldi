@@ -11,7 +11,7 @@ use iced::keyboard::key::Named;
 use iced::widget::text::Wrapping;
 use iced::widget::{Column, Space, column, container, keyed_column, row, slider};
 use iced::{Center, Element, Fill};
-use ivaldi::store::{Error, From, Key, Written};
+use ivaldi::store::{Error, Key, Written};
 use midgard::theme::{Color, Ground, Mode, Terminal, TypeRole, Unit, Warning};
 use midgard::widget::text::TextTier;
 use midgard::widget::{self, text};
@@ -20,12 +20,9 @@ use toml::Value;
 
 use super::super::CHROME;
 use super::values::Values;
-use super::{Message, words};
+use super::{FAILURE, Message, Row, origin, words};
 use crate::focus::focusable;
 use crate::notice;
-
-/// The id of the message about a failed save.
-pub const FAILURE: &str = "theme-color-failure";
 
 /// A part of the theme that has colors.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -396,17 +393,6 @@ fn drawn(written: &Written, section: &Section, role: &Role) -> Option<Value> {
     })
 }
 
-/// What a row needs to know about its value.
-pub struct Row {
-    pub key: Key,
-    /// Whether the user's file writes the key.
-    pub in_file: bool,
-    /// What the apps draw.
-    pub drawn: Value,
-    /// Whether the theme still loads without what the user's file writes for the key.
-    pub resettable: bool,
-}
-
 /// What the row of `key` knows, if a row of a section has that key.
 pub fn row_of(written: &Written, key: &Key) -> Option<Row> {
     let section = &section_of(key);
@@ -659,34 +645,6 @@ fn rows(
         let says = "This has too few colors to be used on its own, so it is not edited here.";
         words(theme, says.to_owned()).into()
     }
-}
-
-/// Where the color in force comes from, in words.
-fn origin(written: &Written, key: &Key, mine: Option<bool>, alpha: bool) -> String {
-    let (from, value) = written.source(key);
-    let palette = value
-        .and_then(Value::as_str)
-        .filter(|value| value.starts_with('@'))
-        .map(|name| format!(", the palette color {name}"));
-    let from = match (mine, from) {
-        // What waits to be saved.
-        (Some(true), _) => return "Set in your theme".to_owned(),
-        (_, From::Own) => "Set in your theme".to_owned(),
-        (_, From::Base(base)) => format!("From {base}"),
-        (_, From::Ground { ground, base: None }) => {
-            format!("From the ground {ground} in your theme")
-        }
-        (
-            _,
-            From::Ground {
-                ground,
-                base: Some(base),
-            },
-        ) => format!("From the ground {ground} of {base}"),
-        (_, From::Derived) if alpha => "Midgard's own value".to_owned(),
-        (_, From::Derived) => "Worked out from other colors".to_owned(),
-    };
-    from + palette.as_deref().unwrap_or_default()
 }
 
 fn row_view(

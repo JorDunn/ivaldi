@@ -9,6 +9,7 @@ use iced::{Element, Subscription, Task};
 use ivaldi::page::{self, Control, Kind, Reading};
 use ivaldi::store::{Error, Event, Followed, Store, Table};
 use midgard::{Icon, Theme};
+use midgard_config::Edit;
 use toml::Value;
 
 use super::{Page, clip};
@@ -38,8 +39,11 @@ struct Field {
     /// What a `choice` offers, in the order of the list. The first one is "unset".
     offers: Vec<Offer>,
     reading: Reading,
-    /// Where a step starts while the key is unset.
+    /// Where a step starts while the key is unset or has a wrong value.
     start: Option<Value>,
+    /// The last value of a `choice` that was typed and is not one of the choices. The menu
+    /// keeps it, so that a press of an arrow key does not lose it.
+    typed: Option<String>,
     /// What a `list` shows.
     entries: Vec<ListEntry>,
     /// The places in `choices` of the values that a `list` does not have.
@@ -136,6 +140,48 @@ impl Form {
         (labels.collect(), chosen)
     }
 
+    /// The place of the control that sets `key`.
+    pub(super) fn index_of(&self, key: &str) -> Option<usize> {
+        let mut fields = self.fields.iter();
+        fields.position(|field| field.control.key == key)
+    }
+
+    /// The place of the section that has a control whose key starts with `prefix`.
+    pub(super) fn section_of(&self, prefix: &str) -> Option<usize> {
+        let mut sections = self.model.sections.iter();
+        sections.position(|section| {
+            let mut controls = section.controls.iter();
+            controls.any(|control| control.key.starts_with(prefix))
+        })
+    }
+
+    /// Why the settings cannot be read or were not saved, as the top of the page says.
+    pub(super) fn error(&self) -> Option<&Error> {
+        self.table.error()
+    }
+
+    /// Saves a change to a key that no control of the form has: `change` makes it in the
+    /// table that is shown, and `edit` in the file. `None` before the settings are there.
+    /// Give the answer to [`Form::answer`].
+    pub(super) fn change(
+        &mut self,
+        change: impl FnOnce(&mut toml::Table),
+        edit: impl for<'a> FnOnce(Edit<'a>) -> Edit<'a> + Send + 'static,
+    ) -> Option<Task<Event<toml::Table>>> {
+        let mut table = self.table.value()?.clone();
+        change(&mut table);
+        let save = self.table.save(table, edit);
+        self.refresh();
+        self.forget_failures();
+        Some(save)
+    }
+
+    /// Takes in the answer to a save of [`Form::change`].
+    pub(super) fn answer(&mut self, event: Event<toml::Table>) {
+        self.table.update(event);
+        self.refresh();
+    }
+
     /// The page's table, as the controls show it.
     pub(super) fn settings(&self) -> Option<&toml::Table> {
         self.table.value()
@@ -156,8 +202,8 @@ impl Form {
         ];
     }
 
-    /// Where a step starts for the number at `index` while it is unset, so that the first
-    /// step is next to what the app does then. The field still shows as unset.
+    /// Where a step starts for the number at `index` while it is unset or has a wrong value,
+    /// so that the first step is next to what the app does then. The field shows as it did.
     pub(super) fn set_step_start(&mut self, index: usize, start: Value) {
         self.fields[index].start = Some(start);
     }
@@ -176,7 +222,9 @@ impl Form {
             return;
         };
         *choices = new;
-        field.offers = offers(&field.control);
+        // It may be one of the new ones.
+        let typed = field.typed.take();
+        field.keep(typed);
     }
 
     /// The words under the title of the section at `section`.
@@ -418,11 +466,12 @@ impl Page for Form {
 impl Field {
     fn new(id: String, control: Control) -> Self {
         Self {
-            offers: offers(&control),
+            offers: offers(&control, None),
             id,
             control,
             reading: Reading::Unset,
             start: None,
+            typed: None,
             entries: Vec::new(),
             others: Vec::new(),
             draft: None,
@@ -434,15 +483,36 @@ impl Field {
     /// The number one step from the one that is shown, or from where the steps start.
     fn stepped(&self, up: bool) -> Option<Value> {
         match (&self.reading, &self.start) {
-            (Reading::Unset, Some(start)) => {
+            (Reading::Unset | Reading::Misfit { .. }, Some(start)) => {
                 self.control.stepped(&Reading::Fits(start.clone()), up)
             }
             _ => self.control.stepped(&self.reading, up),
         }
     }
 
+    /// Puts `value` in the menu of a `choice` that takes any text, when it is a text that
+    /// the choices do not have.
+    fn keep(&mut self, value: Option<String>) {
+        let Kind::Choice {
+            choices,
+            custom: true,
+            ..
+        } = &self.control.kind
+        else {
+            return;
+        };
+        self.typed = value.filter(|value| choices.iter().all(|choice| choice.value != *value));
+        self.offers = offers(&self.control, self.typed.as_deref());
+    }
+
     fn read(&mut self, table: &toml::Table) {
         self.reading = self.control.read(table);
+        if let Reading::Fits(Value::String(text)) = &self.reading {
+            let listed = self.offer().is_some();
+            if !listed {
+                self.keep(Some(text.clone()));
+            }
+        }
         let Kind::List { default, choices } = &self.control.kind else {
             return;
         };
@@ -471,8 +541,12 @@ impl Field {
     /// The text in the field for the value in the file. Empty when the key is unset.
     fn text(&self) -> String {
         match &self.reading {
-            // It is chosen in the menu.
-            Reading::Fits(_) if self.offer().is_some() => String::new(),
+            // It is chosen in the menu. A typed one stays in its field too.
+            Reading::Fits(value)
+                if self.offer().is_some() && value.as_str() != self.typed.as_deref() =>
+            {
+                String::new()
+            }
             Reading::Unset
             | Reading::Misfit {
                 value: Value::Array(_) | Value::Table(_),
@@ -510,7 +584,7 @@ impl Field {
 }
 
 /// The menu of a `choice`. Empty for every other control.
-fn offers(control: &Control) -> Vec<Offer> {
+fn offers(control: &Control, typed: Option<&str>) -> Vec<Offer> {
     let mut offers = Vec::new();
     if let Kind::Choice {
         choices, default, ..
@@ -525,6 +599,10 @@ fn offers(control: &Control) -> Vec<Offer> {
             None => unset(control).to_owned(),
         };
         offers.push(Offer { value: None, label });
+        offers.extend(typed.map(|typed| Offer {
+            value: Some(Value::String(typed.to_owned())),
+            label: clip(typed, 60),
+        }));
         offers.extend(choices.iter().map(|choice| Offer {
             value: Some(Value::String(choice.value.clone())),
             label: choice.label.clone(),

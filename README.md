@@ -9,7 +9,7 @@ changing how the whole desktop looks and behaves.
 
 ## Status
 
-The settings window has five pages of its own so far:
+The settings window has six pages of its own so far:
 
 - **About**, the page that it opens with, shows the version, the current theme, and the
   choice of mode and reduced motion.
@@ -39,7 +39,15 @@ monitor take the place of the whole `output` block that your niri config has for
 page says so before the first change. The page only asks niri which monitors there are; it
 never changes one itself.
 
-The fifth page, **niri**, shows whether your niri config includes the two files that
+The fifth page, **Layout**, sets the gaps around windows, when niri centers the focused
+column, the width of a new window and the preset column widths, in the `[layout]` table of
+`config.toml`. A width is a part of the screen or a fixed number of pixels, and a new window
+can also choose its own. A setting that you did not set is not written. An empty list of
+preset widths gives niri's own three. The page names the settings of your niri config that
+win over it: a `layout` block of a monitor or of a named workspace, a window rule that sets
+a column width, and a `layout` setting after the line that includes `midgard.kdl`.
+
+The sixth page, **niri**, shows whether your niri config includes the two files that
 Midgard owns: `midgard-outputs.kdl` for the monitors and `midgard.kdl` for everything else.
 niri follows Midgard's settings only then. Where a line is missing or in the wrong place,
 the page says so, names what is on the wrong side of it and shows the line to add, with a
@@ -75,6 +83,13 @@ follows. Only that key is written; your palette and comments stay. **Reset** rem
 your file says, so that the value of the base theme applies again. Contrast warnings are
 shown at the colors that they are about, and never stop a save.
 
+Under **Fonts and type sizes**, a theme of your own also has its three font families, chosen
+from the installed fonts, the line height that all text shares, and the case of section
+labels. Each type role has a part that **Show** opens, with its family (one of the three),
+size, weight, tracking and case. A size goes from 1 to 200, and the bar's not below
+Midgard's floor of 13; a line height goes from 0.5 to 3. Tracking is saved, but the apps do
+not draw it yet. These values are saved and reset as the colors are.
+
 A search field above the page list finds pages by title and by keyword. Everything works
 from the keyboard:
 
@@ -86,8 +101,9 @@ from the keyboard:
 | Enter | In the name of a theme: save it |
 | Enter, Escape | In a color picker: keep the color, or go back to the one before |
 | Arrows, Page Up and Down, Home, End | In a color picker or a slider: change the value |
-| Left, Right | Change the mode or reduced motion, on the Appearance page |
-| Up, Down | Choose another value in the menu that has the focus |
+| Enter, then Up, Down, Enter | In a font picker: choose a font. Typing searches, Escape goes back |
+| Left, Right | Change the mode, reduced motion, or a role's family or case, on the Appearance page |
+| Up, Down | Choose another value in the menu that has the focus. A typed value stays in it |
 | Up, Down, then Enter | The same in a menu of the Displays page. Escape goes back |
 | Enter, or leaving the field | Save the text in a field |
 | Ctrl+F | Go to the search field and select its text |
@@ -113,7 +129,7 @@ display and reads and writes no settings. See
 Planned: page files in the repos of the apps, and more pages here, for the settings of every
 part of the desktop, such as:
 
-- appearance: editors for a theme's type, shapes and motion
+- appearance: editors for a theme's shapes and motion
 - wallpaper: desktop, lock screen and greeter
 - panel
 - lock screen

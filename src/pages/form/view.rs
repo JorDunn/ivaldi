@@ -12,7 +12,7 @@ use midgard::widget::{self, SettingsRow, text};
 use midgard::{Chrome, Icon, Theme, style};
 use toml::Value;
 
-use super::{DOWN, Field, Form, ListEntry, Message, UP, button_id, note_id, row_id, unset};
+use super::{DOWN, Field, Form, ListEntry, Message, Offer, UP, button_id, note_id, row_id, unset};
 use crate::focus::{on_leave, on_vanish};
 use crate::notice;
 
@@ -77,11 +77,11 @@ fn control<'a>(
     let is_switch = matches!(field.control.kind, Kind::Toggle { .. }) && !is_menu;
     let input: Element<'a, Message> = match &field.control.kind {
         // A menu, after `Form::offer_off`.
-        Kind::Toggle { .. } if is_menu => sized(theme, menu(theme, index, field)),
+        Kind::Toggle { .. } if is_menu => sized(theme, field_menu(theme, index, field)),
         Kind::Toggle { default } => toggle(theme, index, field, *default),
         Kind::Choice { custom, .. } => {
             let other = custom.then(|| input(theme, index, field, "Other value"));
-            let both = column![menu(theme, index, field)]
+            let both = column![field_menu(theme, index, field)]
                 .push(other)
                 .spacing(theme.sizes.gap_tight);
             sized(theme, both)
@@ -214,19 +214,32 @@ fn toggle<'a>(
     stop(theme, control.into(), Some(set(!on)))
 }
 
-/// The values of a `choice`. The arrow keys choose the one before or after.
-fn menu<'a>(theme: &'a Theme, index: usize, field: &'a Field) -> Element<'a, Message> {
-    let at = field.offer();
+/// The menu of the control `index`.
+fn field_menu<'a>(theme: &'a Theme, index: usize, field: &'a Field) -> Element<'a, Message> {
     // For a value in the file that is not in the menu.
     let other = match field.text() {
         text if text.is_empty() => "Not in the list".to_owned(),
         text => text,
     };
-    let menu = pick_list(
-        field.offers.as_slice(),
-        at.map(|at| &field.offers[at]),
-        move |offer| Message::Set(index, offer.value),
-    )
+    menu(theme, &field.offers, field.offer(), other, move |value| {
+        Message::Set(index, value)
+    })
+}
+
+/// A menu of `offers` with the one at `at` chosen, or else `other` as its words. `send`
+/// gets the value of the line that is chosen. The arrow keys choose the one before or
+/// after.
+pub fn menu<'a, M: Clone + 'a>(
+    theme: &'a Theme,
+    offers: &'a [Offer],
+    at: Option<usize>,
+    other: String,
+    send: impl Fn(Option<Value>) -> M + Clone + 'a,
+) -> Element<'a, M> {
+    let chosen = send.clone();
+    let menu = pick_list(offers, at.map(|at| &offers[at]), move |offer| {
+        chosen(offer.value)
+    })
     .placeholder(other)
     .font(ui_font(theme))
     .text_size(theme.typography.role(TypeRole::Body).size)
@@ -238,12 +251,13 @@ fn menu<'a>(theme: &'a Theme, index: usize, field: &'a Field) -> Element<'a, Mes
         let next = match (key, at) {
             (Named::ArrowUp | Named::ArrowLeft, Some(at)) => at.checked_sub(1)?,
             (Named::ArrowDown | Named::ArrowRight, Some(at)) => at + 1,
-            // After the entry for "unset".
-            (Named::ArrowDown | Named::ArrowRight, None) => 1,
+            // The first line that is a value, after the one for "unset" where there is one.
+            (Named::ArrowDown | Named::ArrowRight, None) => {
+                offers.iter().position(|offer| offer.value.is_some())?
+            }
             _ => return None,
         };
-        let offer = field.offers.get(next)?;
-        Some(Message::Set(index, offer.value.clone()))
+        Some(send(offers.get(next)?.value.clone()))
     })
 }
 
@@ -255,7 +269,7 @@ pub fn padding(theme: &Theme) -> [f32; 2] {
     [above.max(0.0), PADDINGS.strip[1]]
 }
 
-/// A field to type in. `placeholder` is what it shows while it is empty.
+/// The field of the control `index`.
 fn input<'a>(
     theme: &Theme,
     index: usize,
@@ -267,11 +281,32 @@ fn input<'a>(
         Some(_) => field.trouble.is_some(),
         None => matches!(field.reading, Reading::Misfit { .. }),
     };
+    let typed = move |text| Message::Typed(index, text);
+    text_field(
+        theme,
+        &text,
+        placeholder,
+        wrong,
+        typed,
+        Message::Commit(index),
+    )
+}
+
+/// A field to type in, which shows `placeholder` while it is empty. `commit` is sent when
+/// the user presses Enter in it or leaves it.
+pub fn text_field<'a, M: Clone + 'a>(
+    theme: &Theme,
+    text: &str,
+    placeholder: &str,
+    wrong: bool,
+    typed: impl Fn(String) -> M + 'a,
+    commit: M,
+) -> Element<'a, M> {
     let rest = style::text_input::rest(theme, CHROME);
     let rejected = style::text_input::rejected(theme, CHROME);
-    let input = text_input(placeholder, &text)
-        .on_input(move |text| Message::Typed(index, text))
-        .on_submit(Message::Commit(index))
+    let input = text_input(placeholder, text)
+        .on_input(typed)
+        .on_submit(commit.clone())
         .font(ui_font(theme))
         .size(theme.typography.role(TypeRole::Body).size)
         .padding(padding(theme))
@@ -281,7 +316,7 @@ fn input<'a>(
             Status::Active | Status::Hovered if wrong => rejected(look, status),
             _ => rest(look, status),
         });
-    on_leave(input, Message::Commit(index))
+    on_leave(input, commit)
 }
 
 /// A field for a number, with buttons for one step down and up.

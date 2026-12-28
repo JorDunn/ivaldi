@@ -14,6 +14,7 @@ use super::*;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
+const LAYOUT: usize = 0;
 const TAP: usize = 6;
 const DWT: usize = 7;
 const SPEED: usize = 9;
@@ -149,4 +150,32 @@ fn the_menus_list_the_words_of_niri_in_plain_language() {
         );
     }
     assert!(store.finish(LIMIT));
+}
+
+#[test]
+fn a_list_of_layouts_that_is_a_pipe_is_not_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("evdev.lst");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let (answer, wait) = std::sync::mpsc::channel();
+    thread::spawn(move || answer.send(layouts(&pipe)));
+    // Opening a pipe waits for a writer, which never comes.
+    assert_eq!(wait.recv_timeout(LIMIT).expect("it does not wait"), []);
+}
+
+#[test]
+fn only_the_first_part_of_a_very_large_list_of_layouts_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = dir.path().join("evdev.lst");
+    let filler = "! layout\n".len();
+    let line = "  aa First\n";
+    // Blank lines up to the limit, and one layout after it.
+    let blank = "\n".repeat(MOST as usize - filler - line.len());
+    fs::write(&list, format!("! layout\n{line}{blank}  zz Last\n")).unwrap();
+    let found: Vec<_> = layouts(&list)
+        .into_iter()
+        .map(|layout| layout.value)
+        .collect();
+    assert_eq!(found, ["aa"]);
 }

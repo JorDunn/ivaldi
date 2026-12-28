@@ -95,6 +95,10 @@ impl Page for Appearance {
             "scrim",
             "copy",
             "rename",
+            "font",
+            "type",
+            "size",
+            "weight",
         ]
     }
 
@@ -153,6 +157,10 @@ impl Page for Appearance {
             Message::Theme(_) | Message::Mode(_) | Message::Motion(_) => return Task::none(),
         };
         save.map(Message::Selection)
+    }
+
+    fn opened(&mut self) -> Task<Message> {
+        self.editor.opened().map(Message::Editor)
     }
 
     fn left(&mut self) -> Task<Message> {
@@ -236,17 +244,18 @@ fn look<'a>(theme: &'a Theme, chosen: &Selection) -> Element<'a, Message> {
 }
 
 /// A segmented row that is one stop of the Tab key: Left and Right choose.
-fn segments<'a, T>(
+fn segments<'a, T, M>(
     theme: &Theme,
     options: &'static [(T, &'static str)],
     selected: &T,
-    on_select: fn(T) -> Message,
-) -> Element<'a, Message>
+    on_select: impl Fn(T) -> M + 'a,
+) -> Element<'a, M>
 where
     T: Clone + PartialEq + 'static,
+    M: Clone + 'a,
 {
     let at = options.iter().position(|(value, _)| value == selected);
-    let control = widget::segmented_row(theme, CHROME, options, selected, on_select);
+    let control = widget::segmented_row(theme, CHROME, options, selected, &on_select);
     widget::focus_stop(theme, CHROME, control, move |key| {
         let next = match key {
             Named::ArrowLeft => at?.checked_sub(1)?,
