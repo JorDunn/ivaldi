@@ -1,5 +1,6 @@
 mod displays;
 mod input;
+mod key_bindings;
 mod layout;
 mod niri;
 mod page_files;

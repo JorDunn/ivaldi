@@ -21,6 +21,7 @@ mod broken;
 mod displays;
 mod form;
 mod input;
+mod key_bindings;
 mod layout;
 mod niri;
 
@@ -28,6 +29,8 @@ mod niri;
 pub(crate) use displays::{Clock, Displays};
 #[cfg(test)]
 pub(crate) use input::Input;
+#[cfg(test)]
+pub(crate) use key_bindings::KeyBindings;
 #[cfg(test)]
 pub(crate) use layout::Layout;
 use std::any::Any;
@@ -53,6 +56,7 @@ pub fn registry(store: &Store, places: &Places) -> Vec<Entry> {
         entry(input::Input::new(store, places)),
         entry(displays::Displays::new(store, places)),
         entry(layout::Layout::new(store, places)),
+        entry(key_bindings::KeyBindings::new(store, places)),
         entry(niri::Niri::new(places)),
     ]
 }
