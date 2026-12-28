@@ -4,6 +4,7 @@ mod key_bindings;
 mod layout;
 mod niri;
 mod page_files;
+mod wallpaper;
 
 use std::cell::RefCell;
 use std::rc::Rc;
