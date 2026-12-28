@@ -642,9 +642,17 @@ fn written_out(displays: &toml::Table) -> String {
     text
 }
 
-/// Runs all orders of up to three of the steps, in each way of writing, and compares what is
+/// Runs all orders of up to three of the steps on each of these files, and compares what is
 /// left with what somebody else alone would have left.
-fn undo_all_orders(written: &[&str], keys: &[(&str, Key)]) {
+fn undo_all_orders(files: &[&str], keys: &[(&str, Key)]) {
+    thread::scope(|scope| {
+        for written in files {
+            scope.spawn(|| undo_all_orders_of(written, keys));
+        }
+    });
+}
+
+fn undo_all_orders_of(written: &str, keys: &[(&str, Key)]) {
     let new = |key: Key, theirs: bool| -> Value {
         match (key, theirs) {
             (Key::Scale, false) => 2.0.into(),
@@ -688,66 +696,64 @@ fn undo_all_orders(written: &[&str], keys: &[(&str, Key)]) {
         };
         keys.iter().map(value).collect()
     };
-    for written in written {
-        for order in &orders {
-            fs::write(&path, written).unwrap();
-            let ledger = Ledger::default();
-            // Without the page.
-            let mut wanted = values(&load());
-            for (monitor, _) in keys {
-                let mut set = keys.iter().zip(&wanted);
-                let is_set = set.any(|((other, _), value)| other == monitor && value.is_some());
-                assert!(is_set, "nothing to lose for {monitor} in\n{written}");
-            }
-            for step in order {
-                let now = load();
-                match *step {
-                    Step::Set(at) | Step::Unset(at) => {
-                        let (monitor, key) = keys[at];
-                        let to = matches!(step, Step::Set(_)).then(|| new(key, false));
-                        let edit = config.edit(Shared::TABLE);
-                        ledger
-                            .change(now.as_ref(), &edit, &load, monitor, key, to)
-                            .unwrap();
-                    }
-                    Step::Theirs(at) => {
-                        let (monitor, key) = keys[at];
-                        let name = format!("{}.{}", quoted(monitor), key.name());
-                        let edit = config.edit(Shared::TABLE);
-                        edit.set(&name, new(key, true)).save().unwrap();
-                        wanted[at] = Some(new(key, true));
-                    }
-                    Step::TableGone => {
-                        // Nobody can remove what is not there.
-                        let gone = now.and_then(|mut now| {
-                            now.remove(keys[0].0)?;
-                            Some(now)
-                        });
-                        if let Some(rest) = gone {
-                            fs::write(&path, written_out(&rest)).unwrap();
-                            for (at, (monitor, _)) in keys.iter().enumerate() {
-                                if *monitor == keys[0].0 {
-                                    wanted[at] = None;
-                                }
+    for order in &orders {
+        fs::write(&path, written).unwrap();
+        let ledger = Ledger::default();
+        // Without the page.
+        let mut wanted = values(&load());
+        for (monitor, _) in keys {
+            let mut set = keys.iter().zip(&wanted);
+            let is_set = set.any(|((other, _), value)| other == monitor && value.is_some());
+            assert!(is_set, "nothing to lose for {monitor} in\n{written}");
+        }
+        for step in order {
+            let now = load();
+            match *step {
+                Step::Set(at) | Step::Unset(at) => {
+                    let (monitor, key) = keys[at];
+                    let to = matches!(step, Step::Set(_)).then(|| new(key, false));
+                    let edit = config.edit(Shared::TABLE);
+                    ledger
+                        .change(now.as_ref(), &edit, &load, monitor, key, to)
+                        .unwrap();
+                }
+                Step::Theirs(at) => {
+                    let (monitor, key) = keys[at];
+                    let name = format!("{}.{}", quoted(monitor), key.name());
+                    let edit = config.edit(Shared::TABLE);
+                    edit.set(&name, new(key, true)).save().unwrap();
+                    wanted[at] = Some(new(key, true));
+                }
+                Step::TableGone => {
+                    // Nobody can remove what is not there.
+                    let gone = now.and_then(|mut now| {
+                        now.remove(keys[0].0)?;
+                        Some(now)
+                    });
+                    if let Some(rest) = gone {
+                        fs::write(&path, written_out(&rest)).unwrap();
+                        for (at, (monitor, _)) in keys.iter().enumerate() {
+                            if *monitor == keys[0].0 {
+                                wanted[at] = None;
                             }
                         }
                     }
-                    Step::FileGone => {
-                        let _ = fs::remove_file(&path);
-                        wanted.fill(None);
-                    }
+                }
+                Step::FileGone => {
+                    let _ = fs::remove_file(&path);
+                    wanted.fill(None);
                 }
             }
-            let now = load();
-            let first = values(&now);
-            let edit = config.edit(Shared::TABLE);
-            ledger.undo(now.as_ref(), &edit).unwrap();
-            assert_eq!(values(&load()), wanted, "{order:?} from\n{written}");
-            // It says that all came back only when it did.
-            let theirs = order.iter().any(|step| !is_ours(step));
-            assert!(theirs || ledger.end() == End::All, "{order:?}");
-            assert!(ledger.end() != End::None || values(&load()) == first);
         }
+        let now = load();
+        let first = values(&now);
+        let edit = config.edit(Shared::TABLE);
+        ledger.undo(now.as_ref(), &edit).unwrap();
+        assert_eq!(values(&load()), wanted, "{order:?} from\n{written}");
+        // It says that all came back only when it did.
+        let theirs = order.iter().any(|step| !is_ours(step));
+        assert!(theirs || ledger.end() == End::All, "{order:?}");
+        assert!(ledger.end() != End::None || values(&load()) == first);
     }
 }
 
