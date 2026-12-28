@@ -108,3 +108,25 @@ fn the_choice_of_the_file_picker_is_saved_and_a_picker_that_fails_says_why() {
     let saved = fs::read_to_string(dir.path().join("config.toml")).unwrap();
     assert_eq!(saved, "[t]\nimage = \"/a b.png\"\n");
 }
+
+#[test]
+fn step_start_shows_as_unset_and_is_saved_only_after_a_step() {
+    let page = "schema = 2\ntitle = \"T\"\ntable = \"t\"\n[[section]]\n\
+        [[section.control]]\ntype = \"integer\"\nkey = \"height\"\nlabel = \"Height\"\n\
+        step-start = 48\nunset-label = \"Set by the theme\"\n";
+    let (dir, store, mut form) = open(page, "[t]\n");
+    let theme = Theme::classic(Mode::Dark);
+    let mut ui = simulator::simulator(form.view(&theme));
+    assert!(ui.find("48").is_err());
+    drop(ui);
+    assert_eq!(form.fields[0].text(), "");
+    assert!(form.fields[0].reading == Reading::Unset);
+    assert!(store.finish(LIMIT));
+    let config = dir.path().join("config.toml");
+    assert_eq!(fs::read_to_string(&config).unwrap(), "[t]\n");
+
+    let save = form.update(Message::Step(0, true));
+    finish(&mut form, save);
+    assert!(store.finish(LIMIT));
+    assert_eq!(fs::read_to_string(&config).unwrap(), "[t]\nheight = 49\n");
+}

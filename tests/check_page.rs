@@ -265,3 +265,28 @@ fn a_missing_file_with_a_line_break_in_its_name_gives_one_line() {
     assert!(!stderr.contains('\r'), "{stderr:?}");
     assert!(stderr.contains(r"a\nb\r.toml"), "{stderr:?}");
 }
+
+#[test]
+fn a_bad_step_start_exits_1_and_is_named() {
+    let dir = folder_with(
+        r#"schema = 2
+title = "Example"
+table = "example"
+
+[[section]]
+
+[[section.control]]
+type = "integer"
+key = "height"
+label = "Height"
+default = 48
+step-start = 48
+"#,
+    );
+    let (code, stderr) = check_page(dir.path(), &["page.toml"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    let (line, message) = split_problem("page.toml", stderr.trim_end());
+    assert_eq!(line, Some(12), "{stderr}");
+    assert!(message.contains("`step-start`"), "{stderr}");
+}

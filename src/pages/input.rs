@@ -390,6 +390,7 @@ fn whole(key: &str, label: &str, help: &str, max: i64, step: i64, unit: &str) ->
         min: Some(0),
         max: Some(max),
         step,
+        step_start: None,
         unit: Some(unit.to_owned()),
     };
     control(key, label, Some(help), kind)
@@ -401,6 +402,7 @@ fn speed(key: &str) -> Control {
         min: Some(*ACCEL_SPEED.start()),
         max: Some(*ACCEL_SPEED.end()),
         step: 0.1,
+        step_start: None,
         unit: None,
     };
     let help = "From -1, the slowest, to 1, the fastest.";

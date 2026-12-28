@@ -4,7 +4,8 @@
 //! In the sources below, the comment `# <-` marks the line that the problem must name.
 //! A source without the mark expects a problem without a line.
 
-use ivaldi::page::{Choice, Control, Kind, Page, Problem, Section, parse};
+use ivaldi::page::{Choice, Control, Kind, Page, Problem, Reading, Section, parse};
+use toml::Value;
 
 const MARK: &str = "# <-";
 
@@ -151,7 +152,7 @@ fn a_newer_schema_is_the_only_problem_and_names_both_versions() {
         .collect();
     assert!(message.contains("`schema`"), "{message}");
     assert!(
-        numbers.contains(&"27") && numbers.contains(&"1"),
+        numbers.contains(&"27") && numbers.contains(&"2"),
         "{message}"
     );
 }
@@ -632,6 +633,7 @@ fn min_and_max_are_allowed_as_a_default() {
                 min: Some(1),
                 max: Some(5),
                 step: 1,
+                step_start: None,
                 unit: Some("px".into()),
             }
         );
@@ -647,6 +649,7 @@ fn a_decimal_takes_integers_and_steps_by_a_tenth() {
             min: Some(1.0),
             max: Some(5.5),
             step: 0.1,
+            step_start: None,
             unit: None,
         }
     );
@@ -775,6 +778,7 @@ label = "Launcher"
                                 min: None,
                                 max: None,
                                 step: 1,
+                                step_start: None,
                                 unit: None,
                             },
                         )
@@ -860,4 +864,162 @@ fn a_quote_in_a_key_is_shown_as_it_is() {
         assert_fault(&format!("{HEAD}{quoted} = 1 {MARK}\n{SECTION}"), key);
         assert_fault(&format!("{HEAD}{quoted} = 1\n{quoted} = 2 {MARK}\n"), key);
     }
+}
+
+// Schema 2 and `step-start`
+
+/// As [`page`], in schema 2.
+fn page2(body: &str) -> String {
+    page(body).replace("schema = 1", "schema = 2")
+}
+
+/// The only control of a valid page.
+#[track_caller]
+fn only_control(source: &str) -> Control {
+    assert_valid(source).sections.remove(0).controls.remove(0)
+}
+
+/// What one press down and one press up give for `control` while its key is unset.
+fn steps(control: &Control) -> [Option<Value>; 2] {
+    [false, true].map(|up| control.stepped(&Reading::Unset, up))
+}
+
+#[test]
+fn an_unset_number_steps_one_step_from_step_start() {
+    let integers = |a, b| [Some(Value::Integer(a)), Some(Value::Integer(b))];
+    let floats = |a, b| [Some(Value::Float(a)), Some(Value::Float(b))];
+    for (kind, more, expected) in [
+        ("integer", "step-start = 48", integers(47, 49)),
+        ("integer", "step-start = 48\nstep = 8", integers(40, 56)),
+        ("decimal", "step-start = 48", floats(47.9, 48.1)),
+        ("decimal", "step-start = 0.2\nstep = 0.1", floats(0.1, 0.3)),
+        // The range holds the result, also from a start at one of its ends.
+        (
+            "integer",
+            "step-start = 9\nmin = 1\nmax = 9",
+            integers(8, 9),
+        ),
+        (
+            "integer",
+            "step-start = 1\nmin = 1\nmax = 9\nstep = 5",
+            integers(1, 6),
+        ),
+        (
+            "decimal",
+            "step-start = 1\nmin = 1\nmax = 1.5\nstep = 1",
+            floats(1.0, 1.5),
+        ),
+    ] {
+        let control = only_control(&page2(&control(kind, more)));
+        assert_eq!(steps(&control), expected, "{kind}: {more}");
+    }
+}
+
+#[test]
+fn step_start_counts_only_where_there_is_no_number_to_step_from() {
+    let control = only_control(&page2(&control("integer", "step-start = 48")));
+    let step = |value: &str| {
+        let table = toml::from_str(&format!("size = {value}")).unwrap();
+        control.stepped(&control.read(&table), true)
+    };
+    assert_eq!(step("5"), Some(Value::Integer(6)));
+    // Text in the place of the number is no number, so it is not 0 either.
+    assert_eq!(step("'tall'"), Some(Value::Integer(49)));
+}
+
+#[test]
+fn schema_2_reads_a_page_without_step_start_as_schema_1_does() {
+    for more in ["min = 1\nstep = 60", "default = 5"] {
+        let body = control("integer", more);
+        let old = assert_valid(&page(&body));
+        assert_eq!(assert_valid(&page2(&body)), old);
+    }
+    let old = only_control(&page(&control("integer", "")));
+    assert_eq!(
+        steps(&old),
+        [Some(Value::Integer(-1)), Some(Value::Integer(1))]
+    );
+}
+
+#[test]
+fn step_start_is_an_unknown_key_in_schema_1() {
+    for body in [
+        control("integer", "step-start = 48 # <-"),
+        // Nothing more is said about its value or its place.
+        control("decimal", "step-start = \"x\" # <-\ndefault = 1"),
+        control("text", "step-start = 48 # <-"),
+    ] {
+        assert_fault(&page(&body), "step-start");
+        let message = &problems(&page(&body))[0].message;
+        assert!(message.contains("not a known key"), "{message}");
+    }
+}
+
+#[test]
+fn step_start_cannot_be_used_together_with_default() {
+    for kind in ["integer", "decimal"] {
+        let body = control(kind, "default = 5\nstep-start = 5 # <-");
+        assert_fault(&page2(&body), "step-start");
+        let message = &problems(&page2(&body))[0].message;
+        assert!(message.contains("`default`"), "{message}");
+    }
+}
+
+#[test]
+fn step_start_belongs_only_to_the_number_types() {
+    for kind in ["toggle", "choice", "text", "file", "folder", "list"] {
+        let more = match kind {
+            "toggle" => "default = true\n".to_owned(),
+            "choice" => CHOICES.to_owned(),
+            "list" => format!("default = []\n{CHOICES}"),
+            _ => String::new(),
+        };
+        let body = control(kind, &format!("{more}step-start = 1 # <-"));
+        assert_fault(&page2(&body), "step-start");
+    }
+}
+
+#[test]
+fn step_start_has_the_number_type_of_its_control() {
+    for (kind, bad) in [
+        ("integer", "1.5"),
+        ("integer", "48.0"),
+        ("integer", "\"48\""),
+        ("decimal", "\"48\""),
+        ("decimal", "true"),
+        ("decimal", "inf"),
+        ("decimal", "nan"),
+    ] {
+        let body = control(kind, &format!("step-start = {bad} # <-"));
+        assert_fault(&page2(&body), "step-start");
+    }
+}
+
+#[test]
+fn step_start_must_be_inside_the_range() {
+    for (kind, range, start) in [
+        ("integer", "min = 1\nmax = 5", "0"),
+        ("integer", "min = 1\nmax = 5", "6"),
+        ("integer", "min = 1", "0"),
+        ("decimal", "min = 1\nmax = 5", "0.9"),
+        ("decimal", "max = 5", "5.1"),
+    ] {
+        let body = control(kind, &format!("{range}\nstep-start = {start} # <-"));
+        assert_fault(&page2(&body), "step-start");
+    }
+    for start in [1, 5] {
+        let more = format!("min = 1\nmax = 5\nstep-start = {start}");
+        assert_valid(&page2(&control("integer", &more)));
+    }
+}
+
+#[test]
+fn a_schema_above_2_is_still_refused() {
+    let source = page2(&control("integer", "step-start = 48")).replace("schema = 2", "schema = 3");
+    let problems = problems(&source);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].message.contains("reads up to 2"),
+        "{problems:?}"
+    );
 }

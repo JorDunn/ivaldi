@@ -7,12 +7,17 @@ use toml::de::DeValue;
 use super::super::Kind;
 use super::super::table::{Report, Table, integer};
 
+pub(super) const STEP_START: &str = "step-start";
+/// The first schema that has [`STEP_START`].
+pub(super) const STEP_START_SCHEMA: i64 = 2;
+
 /// The keys that both number types have.
 struct Numbers<T> {
     default: Option<T>,
     min: Option<T>,
     max: Option<T>,
     step: T,
+    step_start: Option<T>,
     unit: Option<String>,
 }
 
@@ -27,6 +32,10 @@ fn read_numbers<T: Copy + Default + PartialOrd + Display>(
     let mut number = |key| table.read(report, key, expected, convert);
     let (min, max) = (number("min"), number("max"));
     let (step, default) = (number("step"), number("default"));
+    // In an older schema it is an unknown key, which says all there is to say.
+    let step_start = (report.schema >= STEP_START_SCHEMA)
+        .then(|| table.read(report, STEP_START, expected, convert))
+        .flatten();
     let unit = table.text(report, "unit");
 
     let empty_range = matches!((min, max), (Some(min), Some(max)) if min >= max);
@@ -36,17 +45,26 @@ fn read_numbers<T: Copy + Default + PartialOrd + Display>(
     if step.is_some_and(|step| step <= T::default()) {
         report.add(table.offset_of("step"), "`step` must be above 0");
     }
-    // A default is not compared with a range that is itself wrong.
-    if let Some(default) = default.filter(|_| !empty_range) {
-        if let Some(min) = min.filter(|&min| default < min) {
+    if table.get("default").is_some() && step_start.is_some() {
+        report.add(
+            table.offset_of(STEP_START),
+            "`step-start` cannot be used together with `default`",
+        );
+    }
+    // Neither is compared with a range that is itself wrong.
+    for (key, value) in [("default", default), (STEP_START, step_start)] {
+        let Some(value) = value.filter(|_| !empty_range) else {
+            continue;
+        };
+        if let Some(min) = min.filter(|&min| value < min) {
             report.add(
-                table.offset_of("default"),
-                format!("`default` is below `min`, which is {min}"),
+                table.offset_of(key),
+                format!("`{key}` is below `min`, which is {min}"),
             );
-        } else if let Some(max) = max.filter(|&max| default > max) {
+        } else if let Some(max) = max.filter(|&max| value > max) {
             report.add(
-                table.offset_of("default"),
-                format!("`default` is above `max`, which is {max}"),
+                table.offset_of(key),
+                format!("`{key}` is above `max`, which is {max}"),
             );
         }
     }
@@ -55,6 +73,7 @@ fn read_numbers<T: Copy + Default + PartialOrd + Display>(
         min,
         max,
         step: step.unwrap_or(default_step),
+        step_start,
         unit,
     }
 }
@@ -80,6 +99,7 @@ pub(super) fn read_integer(report: &mut Report, table: &Table) -> Option<Kind> {
         min,
         max,
         step,
+        step_start,
         unit,
     } = read_numbers(report, table, "an integer", whole, 1);
     Some(Kind::Integer {
@@ -87,6 +107,7 @@ pub(super) fn read_integer(report: &mut Report, table: &Table) -> Option<Kind> {
         min,
         max,
         step,
+        step_start,
         unit,
     })
 }
@@ -97,6 +118,7 @@ pub(super) fn read_decimal(report: &mut Report, table: &Table) -> Option<Kind> {
         min,
         max,
         step,
+        step_start,
         unit,
     } = read_numbers(report, table, "a finite number", finite, 0.1);
     Some(Kind::Decimal {
@@ -104,6 +126,7 @@ pub(super) fn read_decimal(report: &mut Report, table: &Table) -> Option<Kind> {
         min,
         max,
         step,
+        step_start,
         unit,
     })
 }
