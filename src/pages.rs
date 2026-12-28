@@ -18,10 +18,13 @@
 mod about;
 mod appearance;
 mod broken;
+mod displays;
 mod form;
 mod input;
 mod niri;
 
+#[cfg(test)]
+pub(crate) use displays::{Clock, Displays};
 #[cfg(test)]
 pub(crate) use input::Input;
 use std::any::Any;
@@ -39,12 +42,13 @@ use midgard::{Icon, Theme};
 
 /// Every page, in the order of the list. The first one is open when the window opens.
 ///
-/// `places` says where the user's niri config can be.
+/// `places` says where the user's niri config can be, and the socket of niri.
 pub fn registry(store: &Store, places: &Places) -> Vec<Entry> {
     vec![
         entry(about::About::new(store)),
         entry(appearance::Appearance::new(store)),
         entry(input::Input::new(store, places)),
+        entry(displays::Displays::new(store, places)),
         entry(niri::Niri::new(places)),
     ]
 }

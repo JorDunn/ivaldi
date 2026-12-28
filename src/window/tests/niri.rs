@@ -214,28 +214,34 @@ fn each_state_is_drawn_in_the_color_of_its_status() {
 fn long_names_and_paths_stay_inside_the_narrowest_window() {
     let long = "Unbroken".repeat(40);
     let config = format!("output \"{long}\" {{ }}\n{OUTPUTS}\n{MAIN}\nbinds {{ {long} {{ }}; }}\n");
+    // Far more letters than fit on the few lines that the words around the path need.
+    let outer = tempfile::tempdir().unwrap();
+    let folder = outer.path().join(&long[..200]).join(&long[..200]);
+    fs::create_dir_all(&folder).unwrap();
     let dir = tempfile::Builder::new()
         .prefix(&long[..160])
-        .tempdir()
+        .tempdir_in(folder)
         .unwrap();
     let path = dir.path().display().to_string();
     let open = Open::within(dir, &config, Theme::default());
-    let narrow = window_settings().min_size.unwrap();
-    let size = Size::new(narrow.width, 4000.0);
-    let view = open.window.app.view();
-    let mut ui = Simulator::with_size(iced::Settings::default(), size, view);
-    for part in ["do not apply", "win over", &path, OUTPUTS, MAIN] {
-        let place = ui.find(|target: Candidate<'_>| match target {
+    let place = |width: f32, part: &str| {
+        let size = Size::new(width, 4000.0);
+        let mut ui = Simulator::with_size(iced::Settings::default(), size, open.window.app.view());
+        ui.find(|target: Candidate<'_>| match target {
             Candidate::Text {
                 content, bounds, ..
             } if content.contains(part) => Some(bounds),
             _ => None,
-        });
-        let place = place.expect("the text is on the page");
-        assert!(place.x + place.width <= size.width, "{part}: {place:?}");
-        // A path that does not break is one line that is cut off.
-        if part == path {
-            assert!(place.height > 50.0, "it is cut off: {place:?}");
-        }
+        })
+        .expect("the text is on the page")
+    };
+    let narrow = window_settings().min_size.unwrap().width;
+    for part in ["do not apply", "win over", &path, OUTPUTS, MAIN] {
+        let place = place(narrow, part);
+        assert!(place.x + place.width <= narrow, "{part}: {place:?}");
     }
+    // A path that does not break is one line that is cut off.
+    let line = place(40_000.0, &path).height;
+    let lines = place(narrow, &path).height / line;
+    assert!(lines > 8.0, "it is cut off after {lines} lines");
 }

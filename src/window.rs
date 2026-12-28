@@ -7,7 +7,7 @@ mod tests;
 
 use std::io::{self, Write};
 use std::process;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -32,6 +32,9 @@ use crate::pages::{self, Entry, Late, PageMessage};
 const APP_ID: &str = "io.nodetwo.Midgard.Settings";
 const TITLE: &str = "Settings";
 const CHROME: Chrome = Chrome::Window;
+
+/// How long a program that ends at the time limit tries to say so.
+const LAST_WORDS: Duration = Duration::from_millis(200);
 
 /// The widget ids of the search field and the page list.
 const SEARCH: &str = "search";
@@ -409,11 +412,18 @@ impl App {
 
 /// Ends the program, and with it the window, when a page's work outlasts the time limit.
 fn end_program() {
-    // `eprintln!` panics when it cannot write, and then the program would not end.
-    let _ = writeln!(
-        io::stderr(),
-        "ivaldi: closed before the work of a page had ended"
-    );
+    // From a thread of its own, because the write can block, such as while a page's thread
+    // that hangs holds stderr. Nothing may hold up the end.
+    let (written, wait) = mpsc::channel::<()>();
+    let _ = thread::Builder::new().spawn(move || {
+        // `eprintln!` would panic when it cannot write.
+        let _ = writeln!(
+            io::stderr(),
+            "ivaldi: closed before the work of a page had ended"
+        );
+        drop(written);
+    });
+    let _ = wait.recv_timeout(LAST_WORDS);
     process::exit(1);
 }
 

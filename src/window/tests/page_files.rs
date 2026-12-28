@@ -110,6 +110,13 @@ impl Trial {
     /// Opens the page at this place of the list, and waits for its settings.
     pub(super) fn open(&mut self, page: usize) {
         self.window.send(Message::Open(page));
+        self.listen();
+        let first = self.sent.recv_timeout(LIMIT).expect("the settings come");
+        self.window.send(first);
+    }
+
+    /// Starts the subscriptions that the window has now. The ones from before end.
+    pub(super) fn listen(&mut self) {
         let (out, sent) = mpsc::channel();
         for recipe in into_recipes(self.window.app.events()) {
             let out = out.clone();
@@ -123,8 +130,6 @@ impl Trial {
             });
         }
         self.sent = sent;
-        let first = self.sent.recv_timeout(LIMIT).expect("the settings come");
-        self.window.send(first);
     }
 
     /// The example, open.
@@ -233,6 +238,22 @@ impl Trial {
         part.bounds.map(|bounds| (bounds + up, part.focused))
     }
 
+    /// Scrolls to the top, and gives the middle of this text there.
+    #[track_caller]
+    pub(super) fn place_of(&mut self, text: &str) -> Point {
+        self.window.scroll(0.0);
+        let mut words = Words {
+            text: text.to_owned(),
+            bounds: None,
+        };
+        self.window
+            .with_ui(|ui, renderer| ui.operate(renderer, &mut words));
+        let bounds = words.bounds;
+        bounds
+            .unwrap_or_else(|| panic!("{text} is not on the page"))
+            .center()
+    }
+
     #[track_caller]
     pub(super) fn assert_focus_in(&mut self, id: &str) {
         self.redraw();
@@ -272,6 +293,24 @@ impl Trial {
 
     pub(super) fn whole_page(&mut self) -> Vec<u8> {
         self.window.pixels()
+    }
+}
+
+/// Finds a text.
+struct Words {
+    text: String,
+    bounds: Option<Rectangle>,
+}
+
+impl Operation for Words {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
+        if text == self.text {
+            self.bounds = Some(bounds);
+        }
     }
 }
 

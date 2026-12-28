@@ -40,6 +40,15 @@ impl Files {
         }
     }
 
+    /// Whether there is a `config.toml`. It is in the folders of `theme.toml`, as
+    /// `midgard-config` has it, and that does not say whether it found one.
+    pub(super) fn has_settings(&self) -> bool {
+        let files = self.env.selection_files().into_iter();
+        files
+            .map(|file| file.with_file_name("config.toml"))
+            .any(|file| file.exists())
+    }
+
     /// Everything is under `dir`, the places for installed and system-wide files too, so
     /// that a test sees nothing of the machine that it runs on.
     pub(super) fn in_dir(dir: PathBuf) -> Self {

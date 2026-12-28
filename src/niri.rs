@@ -38,9 +38,13 @@
 //!   (`niri-config/src/lib.rs`).
 //! - The files are KDL 1.0, read by `knuffel`, which is the parser used here.
 //!
-//! Only the KDL and the `include` lines are checked. A setting that niri does not accept is
-//! not noticed here.
+//! - A section, such as `layout`, can be in each file only once. What adds up, such as
+//!   `output` and `window-rule`, can be there more often (`niri-config/src/lib.rs`).
+//!
+//! Only the KDL, the `include` lines and the number of the sections are checked. A setting
+//! that niri does not accept is not noticed here.
 
+pub mod outputs;
 #[cfg(test)]
 mod tests;
 
@@ -72,10 +76,21 @@ pub const MAX_NESTING: usize = 1000;
 const STACK: usize = 128 * 1024 * 1024;
 /// niri's limit: an include of this depth is refused.
 const RECURSION_LIMIT: usize = 10;
+/// The nodes that one file can have more than once. A second one of any other makes niri
+/// refuse the config.
+const REPEATED: [&str; 7] = [
+    "output",
+    "spawn-at-startup",
+    "spawn-sh-at-startup",
+    "window-rule",
+    "layer-rule",
+    "workspace",
+    "include",
+];
 /// How often the files are looked at, as often as niri does.
 const LOOK: Duration = Duration::from_millis(500);
 
-/// Where a niri config can be.
+/// Where a niri config can be, and the socket of the niri that runs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Places {
     /// The file that `NIRI_CONFIG` names.
@@ -86,6 +101,8 @@ pub struct Places {
     pub home: Option<PathBuf>,
     /// The system's niri config.
     pub system: PathBuf,
+    /// The IPC socket that `NIRI_SOCKET` names, for [`outputs`].
+    pub socket: Option<PathBuf>,
 }
 
 impl Places {
@@ -109,6 +126,7 @@ impl Places {
             config_home,
             home,
             system: PathBuf::from("/etc/niri/config.kdl"),
+            socket: path("NIRI_SOCKET"),
         }
     }
 
@@ -120,6 +138,7 @@ impl Places {
             config_home: Some(dir.join("config")),
             home: Some(dir.join("home")),
             system: dir.join("etc/niri/config.kdl"),
+            socket: Some(dir.join("niri.sock")),
         }
     }
 
@@ -190,9 +209,16 @@ pub struct Snapshot {
     pub system: bool,
     /// The settings, or why they cannot be told.
     pub items: Result<Vec<Item>, String>,
-    /// Each file that was tried, as it was just before.
-    seen: Vec<(PathBuf, Option<Stamp>)>,
+    /// What niri makes of the two files, in the order of [`Midgard`].
+    states: [State; 2],
+    /// Each file that was tried, as it was just before. Empty when none could be.
+    seen: Seen,
 }
+
+type Seen = Vec<(PathBuf, Option<Stamp>)>;
+
+/// The file that niri reads, whether it is the system's, and what is in it.
+type Found = (Option<PathBuf>, bool, Result<Vec<Item>, String>);
 
 impl PartialEq for Snapshot {
     fn eq(&self, other: &Self) -> bool {
@@ -201,66 +227,83 @@ impl PartialEq for Snapshot {
 }
 
 impl Snapshot {
+    fn new((config, system, items): Found, seen: Seen) -> Self {
+        let state = |file| state(file, config.as_deref(), &items);
+        Self {
+            states: [state(Midgard::Outputs), state(Midgard::Main)],
+            config,
+            system,
+            items,
+            seen,
+        }
+    }
+
     /// What niri makes of `file`.
-    pub fn state(&self, file: Midgard) -> State {
-        let items = match &self.items {
-            Ok(items) => items,
-            Err(reason) => return State::Unknown(reason.clone()),
-        };
-        let mut lines = items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| **item == Item::Include(file))
-            .map(|(at, _)| at);
-        // For a monitor the first block counts, and so does the first line. For all else the
-        // later setting wins, so the last line counts.
-        let line = match file {
-            Midgard::Outputs => lines.next(),
-            Midgard::Main => lines.next_back(),
-        };
-        let Some(line) = line else {
-            return State::NotIncluded;
-        };
-        let wrong_side = match file {
-            Midgard::Outputs => &items[..line],
-            Midgard::Main => &items[line + 1..],
-        };
-        let mut settings = Vec::new();
-        for item in wrong_side {
-            let Item::Node(node) = item else { continue };
-            // Where it is, when that is not the file that niri was given.
-            let elsewhere = match node.file.file_name() {
-                Some(name) if Some(&*node.file) != self.config.as_deref() => {
-                    format!(" (in {})", name.to_string_lossy())
-                }
-                _ => String::new(),
-            };
-            match file {
-                Midgard::Outputs if node.name == "output" => {
-                    let name = node.arguments.first().map_or("", String::as_str);
-                    settings.push(format!("output \"{name}\"{elsewhere}"));
-                }
-                Midgard::Main if ["input", "layout", "binds"].contains(&&*node.name) => {
-                    let children = node.children.iter();
-                    settings.extend(
-                        children.map(|child| format!("{}: {}{elsewhere}", node.name, child.name)),
-                    );
-                }
-                _ => {}
-            }
-        }
-        let mut seen = HashSet::new();
-        settings.retain(|setting| seen.insert(setting.clone()));
-        if settings.is_empty() {
-            State::Included
-        } else {
-            State::Misplaced(settings)
-        }
+    pub fn state(&self, file: Midgard) -> &State {
+        &self.states[file as usize]
     }
 
     /// Whether a file that was read, or looked for, is now another one.
     fn stale(&self) -> bool {
-        self.seen.iter().any(|(path, seen)| stamp(path) != *seen)
+        // Without any, the read did not even start.
+        self.seen.is_empty() || self.seen.iter().any(|(path, seen)| stamp(path) != *seen)
+    }
+}
+
+/// What niri makes of `file`, when it reads `config` and finds `items` there.
+fn state(file: Midgard, config: Option<&Path>, items: &Result<Vec<Item>, String>) -> State {
+    let items = match items {
+        Ok(items) => items,
+        Err(reason) => return State::Unknown(reason.clone()),
+    };
+    let mut lines = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| **item == Item::Include(file))
+        .map(|(at, _)| at);
+    // For a monitor the first block counts, and so does the first line. For all else the
+    // later setting wins, so the last line counts.
+    let line = match file {
+        Midgard::Outputs => lines.next(),
+        Midgard::Main => lines.next_back(),
+    };
+    let Some(line) = line else {
+        return State::NotIncluded;
+    };
+    let wrong_side = match file {
+        Midgard::Outputs => &items[..line],
+        Midgard::Main => &items[line + 1..],
+    };
+    let mut settings = Vec::new();
+    for item in wrong_side {
+        let Item::Node(node) = item else { continue };
+        // Where it is, when that is not the file that niri was given.
+        let elsewhere = match node.file.file_name() {
+            Some(name) if Some(&*node.file) != config => {
+                format!(" (in {})", name.to_string_lossy())
+            }
+            _ => String::new(),
+        };
+        match file {
+            Midgard::Outputs if node.name == "output" => {
+                let name = node.arguments.first().map_or("", String::as_str);
+                settings.push(format!("output \"{name}\"{elsewhere}"));
+            }
+            Midgard::Main if ["input", "layout", "binds"].contains(&&*node.name) => {
+                let children = node.children.iter();
+                settings.extend(
+                    children.map(|child| format!("{}: {}{elsewhere}", node.name, child.name)),
+                );
+            }
+            _ => {}
+        }
+    }
+    let mut seen = HashSet::new();
+    settings.retain(|setting| seen.insert(setting.clone()));
+    if settings.is_empty() {
+        State::Included
+    } else {
+        State::Misplaced(settings)
     }
 }
 
@@ -281,32 +324,34 @@ fn stamp(path: &Path) -> Option<Stamp> {
 /// Reads the config that niri reads. Blocks on the file system, so never call it on the UI
 /// thread.
 pub fn read(places: &Places) -> Snapshot {
+    parse(STACK, |seen| read_here(places, seen))
+}
+
+/// Runs `read` on a thread with this much stack. It fills in the files that it looks at, so
+/// that they are watched also when it fails.
+fn parse(stack: usize, read: impl FnOnce(&mut Seen) -> Found + Send) -> Snapshot {
+    let mut seen = Seen::new();
     let spawned = thread::scope(|scope| {
         thread::Builder::new()
             .name("niri-parse".to_owned())
-            .stack_size(STACK)
-            .spawn_scoped(scope, || read_here(places))
+            .stack_size(stack)
+            .spawn_scoped(scope, || read(&mut seen))
             .map(|reader| reader.join())
     });
-    match spawned {
-        Ok(Ok(snapshot)) => snapshot,
-        Ok(Err(_)) => failed("the program made a mistake while it read it".to_owned()),
-        Err(error) => failed(format!("it cannot be read: {error}")),
-    }
+    let found = match spawned {
+        Ok(Ok(found)) => found,
+        Ok(Err(_)) => failed("the program made a mistake while it read it"),
+        Err(error) => failed(&format!("it cannot be read: {error}")),
+    };
+    Snapshot::new(found, seen)
 }
 
-fn failed(reason: String) -> Snapshot {
-    Snapshot {
-        config: None,
-        system: false,
-        items: Err(reason),
-        seen: Vec::new(),
-    }
+fn failed(reason: &str) -> Found {
+    (None, false, Err(reason.to_owned()))
 }
 
 /// As [`read`], on this thread.
-fn read_here(places: &Places) -> Snapshot {
-    let mut seen = Vec::new();
+fn read_here(places: &Places, seen: &mut Seen) -> Found {
     let mut look = |path: &Path| {
         seen.push((path.to_owned(), stamp(path)));
         path.exists()
@@ -353,7 +398,7 @@ fn read_here(places: &Places) -> Snapshot {
                 items: Vec::new(),
                 files: 0,
                 bytes: 0,
-                seen: &mut seen,
+                seen,
             };
             reader
                 .text(config)
@@ -365,12 +410,7 @@ fn read_here(places: &Places) -> Snapshot {
                 .map(|()| reader.items)
         }
     };
-    Snapshot {
-        config,
-        system,
-        items,
-        seen,
-    }
+    (config, system, items)
 }
 
 /// Why a file was not read.
@@ -389,7 +429,7 @@ struct Reader<'a> {
     items: Vec<Item>,
     files: usize,
     bytes: usize,
-    seen: &'a mut Vec<(PathBuf, Option<Stamp>)>,
+    seen: &'a mut Seen,
 }
 
 impl Reader<'_> {
@@ -440,7 +480,14 @@ impl Reader<'_> {
         let document = knuffel::parse_ast::<Span>(&name, text)
             .map_err(|_| format!("{name} is not valid KDL. `niri validate` shows where."))?;
         let file: Arc<Path> = path.into();
+        let mut sections = HashSet::new();
         for node in &document.nodes {
+            let section = &**node.node_name;
+            if !REPEATED.contains(&section) && !sections.insert(section) {
+                return Err(format!(
+                    "{name} has more than one `{section}` section, which niri refuses."
+                ));
+            }
             if &**node.node_name == "include" {
                 self.include(path, node, depth, midgard)?;
             } else if midgard.is_none() {
@@ -556,8 +603,8 @@ pub fn follow(places: &Places) -> mpsc::UnboundedReceiver<Arc<Snapshot>> {
         .name("niri-config".to_owned())
         .spawn(run);
     if let Err(error) = started {
-        let reason = format!("it cannot be read: {error}");
-        let _ = failure.unbounded_send(Arc::new(failed(reason)));
+        let found = failed(&format!("it cannot be read: {error}"));
+        let _ = failure.unbounded_send(Arc::new(Snapshot::new(found, Seen::new())));
     }
     found
 }

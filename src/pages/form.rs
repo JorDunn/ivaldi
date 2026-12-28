@@ -3,7 +3,7 @@
 //! `docs/PAGE-FORMAT.md` says what each control type is and how it saves. A [`Form`] gets
 //! the model and does not know where it comes from.
 
-mod view;
+pub(super) mod view;
 
 use iced::{Element, Subscription, Task};
 use ivaldi::page::{self, Control, Kind, Reading};
@@ -54,9 +54,9 @@ struct Field {
 
 /// One line of the menu of a `choice`.
 #[derive(Clone, PartialEq)]
-struct Offer {
-    value: Option<Value>,
-    label: String,
+pub(super) struct Offer {
+    pub(super) value: Option<Value>,
+    pub(super) label: String,
 }
 
 impl std::fmt::Display for Offer {

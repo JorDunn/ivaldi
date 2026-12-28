@@ -57,7 +57,7 @@ impl Home {
 
     fn states(&self) -> [State; 2] {
         let found = self.read();
-        [found.state(Outputs), found.state(Main)]
+        [found.state(Outputs).clone(), found.state(Main).clone()]
     }
 }
 
@@ -120,6 +120,15 @@ fn an_output_block_before_the_monitors_line_is_named() {
     // The first of two lines counts, because the first block wins.
     let config = format!("{OUTPUTS}output \"DP-1\" {{ }}\n{OUTPUTS}");
     assert_eq!(states(&config)[0], Included);
+}
+
+#[test]
+fn a_setting_that_is_there_twice_is_named_once() {
+    let twice = "output \"DP-1\" { }\n".repeat(2);
+    assert_eq!(
+        states(&format!("{twice}{OUTPUTS}"))[0],
+        misplaced(&["output \"DP-1\""])
+    );
 }
 
 #[test]
@@ -198,6 +207,15 @@ fn what_midgards_own_files_hold_is_not_the_users() {
 }
 
 #[test]
+fn what_a_midgard_file_includes_is_not_the_users_either() {
+    let home = Home::new(MIDGARD);
+    home.write("midgard.kdl", &format!("{OUTPUTS}include \"more.kdl\"\n"));
+    home.write("midgard-outputs.kdl", "output \"DP-1\" { }\n");
+    home.write("more.kdl", "layout { gaps 2; }\n");
+    assert_eq!(home.read().items.unwrap(), [Item::Include(Main)]);
+}
+
+#[test]
 fn the_reader_keeps_the_users_settings_in_their_order() {
     let home = Home::new(&format!(
         "input {{ mod-key \"Alt\"; }}\n{MIDGARD}include \"rules.kdl\"\n"
@@ -254,6 +272,50 @@ fn a_config_that_niri_refuses_cannot_be_told() {
 }
 
 #[test]
+fn a_section_that_is_there_twice_in_one_file_cannot_be_told() {
+    for section in ["layout", "input", "binds", "environment"] {
+        let twice = format!("{section} {{ }}\n").repeat(2);
+        unknown(&Home::new(&format!("{MIDGARD}{twice}")), section);
+    }
+    // Also in an included file.
+    let home = Home::new("include \"a.kdl\"\n");
+    home.write("a.kdl", "layout { }\nlayout { }\n");
+    unknown(&home, "a.kdl has more than one `layout`");
+    // One in each file is fine, and so are more of what adds up.
+    home.write(
+        "a.kdl",
+        "layout { }\noutput \"a\" { }\noutput \"b\" { }\nwindow-rule { }\nwindow-rule { }\n\
+         layer-rule { }\nlayer-rule { }\nworkspace \"a\"\nworkspace \"b\"\n\
+         spawn-at-startup \"a\"\nspawn-at-startup \"b\"\nspawn-sh-at-startup \"a\"\n\
+         spawn-sh-at-startup \"b\"\n",
+    );
+    home.write("config.kdl", "layout { }\ninclude \"a.kdl\"\n");
+    assert_eq!(home.states(), [NotIncluded, NotIncluded]);
+}
+
+#[test]
+fn a_reader_that_fails_reads_again_when_a_file_changes() {
+    let home = Home::new("");
+    let config = home.path("config.kdl");
+    let found = parse(STACK, |seen| {
+        seen.push((config.clone(), stamp(&config)));
+        panic!("a test reader fails");
+    });
+    assert!(found.items.as_ref().unwrap_err().contains("a mistake"));
+    assert!(!found.stale(), "nothing changed");
+    home.write("config.kdl", MIDGARD);
+    assert!(found.stale());
+}
+
+#[test]
+fn a_reader_that_cannot_start_is_tried_again() {
+    let read = |_: &mut Vec<_>| -> Found { unreachable!("no stack is so large") };
+    let found = parse(1 << 60, read);
+    assert!(found.items.as_ref().unwrap_err().contains("cannot be read"));
+    assert!(found.stale());
+}
+
+#[test]
 fn includes_go_nine_files_deep_and_no_deeper() {
     let home = Home::new("include \"1.kdl\"\n");
     for level in 1..9 {
@@ -305,7 +367,7 @@ fn a_pipe_in_place_of_a_file_is_not_waited_for() {
     assert!(Command::new("mkfifo").arg(pipe).status().unwrap().success());
     let (done, wait) = mpsc::channel();
     let places = home.places();
-    thread::spawn(move || done.send(read(&places)));
+    thread::spawn(move || drop(done.send(read(&places))));
     let found = wait.recv_timeout(LIMIT).expect("the read ends");
     assert!(found.items.unwrap_err().contains("not a file"));
 }
@@ -328,11 +390,11 @@ fn the_config_is_found_as_niri_finds_it() {
     let found = home.read();
     assert_eq!(found.config.as_deref(), Some(&*system));
     assert!(found.system);
-    assert_eq!(found.state(Outputs), NotIncluded);
+    assert_eq!(*found.state(Outputs), NotIncluded);
     let line = format!("include {:?}\n", home.path("midgard.kdl"));
     home.write("midgard.kdl", "");
     fs::write(&system, line).unwrap();
-    assert_eq!(home.read().state(Main), Included);
+    assert_eq!(*home.read().state(Main), Included);
 
     // `NIRI_CONFIG` comes before both, and Midgard's files are beside it.
     let own = dir.join("own.kdl");
@@ -343,7 +405,7 @@ fn the_config_is_found_as_niri_finds_it() {
     };
     let found = read(&places);
     assert_eq!(found.config, Some(own.clone()));
-    assert_eq!(found.state(Main), Included);
+    assert_eq!(*found.state(Main), Included);
     // And it is the only one that is tried.
     fs::remove_file(&own).unwrap();
     let found = read(&places);
@@ -379,6 +441,9 @@ fn the_places_come_from_the_environment_as_niri_reads_it() {
     let own = places(&[("NIRI_CONFIG", "/c.kdl")]);
     assert_eq!(own.niri_config, Some("/c.kdl".into()));
     assert_eq!(own.system, Path::new("/etc/niri/config.kdl"));
+    assert_eq!(own.socket, None);
+    let socket = places(&[("NIRI_SOCKET", "/run/niri.sock")]).socket;
+    assert_eq!(socket, Some("/run/niri.sock".into()));
 }
 
 #[test]
@@ -388,7 +453,7 @@ fn a_change_of_any_file_is_followed_until_nobody_listens() {
     let (out, states) = mpsc::channel();
     let listener = thread::spawn(move || {
         while let Some(found) = block_on(found.next()) {
-            if out.send(found.state(Main)).is_err() {
+            if out.send(found.state(Main).clone()).is_err() {
                 break;
             }
         }

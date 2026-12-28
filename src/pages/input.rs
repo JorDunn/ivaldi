@@ -305,7 +305,8 @@ fn message(found: &Snapshot) -> Option<(BannerStatus, String)> {
                  The niri page shows the line to add."
             ),
         )),
-        State::Misplaced(mut settings) => {
+        State::Misplaced(settings) => {
+            let mut settings = settings.clone();
             settings.retain(|setting| setting.starts_with("input: "));
             (!settings.is_empty()).then(|| {
                 let words = format!(
