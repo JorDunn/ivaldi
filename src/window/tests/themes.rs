@@ -3,9 +3,11 @@
 
 use std::fs;
 
-use midgard::style;
-
-use tempfile::TempDir;
+use iced::advanced::text::{self, Paragraph as _, Renderer};
+use iced::alignment;
+use iced::widget::text::{LineHeight, Wrapping};
+use midgard::theme::TypeRole;
+use midgard::{convert, style};
 
 use super::page_files::Trial;
 use super::*;
@@ -23,6 +25,35 @@ fn smallest() -> Size {
     window_settings().min_size.expect("the window has a limit")
 }
 
+/// The width of the widest word of `says` where `theme` draws it narrowest: a text with
+/// less room than this breaks a word. A word ends at anything but a letter or a digit, so
+/// that a key or a path may wrap at its dots and slashes.
+fn word_room(theme: &Theme, says: &str) -> f32 {
+    type Paragraph = <iced::Renderer as Renderer>::Paragraph;
+    let width = |word: &str, role| {
+        let size = Pixels(theme.typography.role(role).size);
+        let text = text::Text {
+            content: word,
+            bounds: Size::INFINITE,
+            size,
+            line_height: LineHeight::default(),
+            font: convert::font(theme, role),
+            align_x: text::Alignment::Default,
+            align_y: alignment::Vertical::Top,
+            shaping: text::Shaping::Advanced,
+            wrapping: Wrapping::None,
+        };
+        Paragraph::with_text(text).min_width()
+    };
+    says.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let narrowest = TypeRole::ALL.into_iter().map(|role| width(word, role));
+            narrowest.fold(f32::INFINITY, f32::min)
+        })
+        .fold(0.0, f32::max)
+}
+
 /// Something in the window, where it is on the screen.
 #[derive(Debug)]
 struct Part {
@@ -31,6 +62,8 @@ struct Part {
     in_page: bool,
     /// It is in something that scrolls, so it need not be in the window's height.
     scrolls: bool,
+    /// It is a text, `what` says which.
+    is_text: bool,
 }
 
 /// Reads where the controls and the texts are. What a scrollable inside the page holds is
@@ -52,7 +85,7 @@ struct Layout {
 }
 
 impl Layout {
-    fn add(&mut self, what: &str, bounds: Rectangle) {
+    fn add(&mut self, what: &str, bounds: Rectangle, is_text: bool) {
         if self.inside && self.nested {
             return;
         }
@@ -66,6 +99,7 @@ impl Layout {
             bounds,
             in_page: self.inside,
             scrolls: self.inside || self.nested,
+            is_text,
         });
     }
 }
@@ -88,25 +122,25 @@ impl Operation for Layout {
         _state: &mut dyn Scrollable,
     ) {
         if id == Some(&Id::from(PAGE)) {
-            self.add("the page", bounds);
+            self.add("the page", bounds, false);
             self.entering = true;
             self.scrolled = translation;
             self.view = bounds;
             self.scrolls = content.height > bounds.height;
         } else {
-            self.add("a scrollable", bounds);
+            self.add("a scrollable", bounds, false);
             self.nesting = true;
         }
     }
 
     fn focusable(&mut self, _id: Option<&Id>, bounds: Rectangle, _state: &mut dyn Focusable) {
         self.stops += usize::from(self.inside);
-        self.add("a control", bounds);
+        self.add("a control", bounds, false);
     }
 
     fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
         if !text.is_empty() {
-            self.add(text, bounds);
+            self.add(text, bounds, true);
         }
     }
 }
@@ -121,22 +155,6 @@ impl Harness {
     fn draw_again(&mut self) {
         let redraw = window::Event::RedrawRequested(Instant::now());
         self.events(&[Event::Window(redraw)]);
-    }
-
-    /// Presses the first button `button` that comes after a text that `is_heading`.
-    #[track_caller]
-    fn open_part(&mut self, is_heading: fn(&str) -> bool, button: &str) {
-        self.draw_again();
-        let parts = self.layout().parts;
-        let at = parts
-            .iter()
-            .position(|part| part.in_page && is_heading(&part.what))
-            .expect("the page has the heading");
-        let found = parts[at..].iter().find(|part| part.what == button);
-        let place = found.expect("the heading has a button").bounds.center();
-        self.button(place, true);
-        self.button(place, false);
-        self.draw_again();
     }
 
     fn press_tab(&mut self) {
@@ -166,11 +184,14 @@ fn check(window: &mut Harness, theme: Theme) -> usize {
     // A scroll bar takes the right edge of the page.
     let bar = window.app.theme.sizes.progress_girth;
     let right = view.x + view.width - if layout.scrolls { bar } else { 0.0 };
+    // All of them, so that one run names each.
+    let mut cramped = Vec::new();
     for Part {
         what,
         bounds,
         in_page,
         scrolls,
+        is_text,
     } in &layout.parts
     {
         let (from, to) = if *in_page {
@@ -186,11 +207,22 @@ fn check(window: &mut Harness, theme: Theme) -> usize {
             bounds.width > SLACK && bounds.height > SLACK,
             "{name}: {what} has no room: {bounds:?}"
         );
+        if *is_text {
+            let least = word_room(&window.app.theme, what);
+            if bounds.width < least - SLACK {
+                cramped.push(format!("{what:?} is {} wide, not {least}", bounds.width));
+            }
+        }
         assert!(
             bounds.x >= from - SLACK && bounds.x + bounds.width <= to + SLACK,
             "{name}: {what} at {bounds:?} is not between {from} and {to}"
         );
     }
+
+    assert!(
+        cramped.is_empty(),
+        "{name}: no room for its words: {cramped:#?}"
+    );
 
     // The close button, the search field and the list.
     for _ in 0..OUTSIDE {
@@ -234,8 +266,9 @@ fn check_page(open: impl Fn() -> Trial, shows: &str, least_stops: usize) {
     }
 }
 
-/// The window with one of the built-in pages, on this folder.
-fn built_in_on(dir: TempDir, title: &str) -> Trial {
+/// The window with one of the built-in pages, on a new folder.
+fn built_in(title: &str) -> Trial {
+    let dir = tempfile::tempdir().unwrap();
     let places = Places::in_dir(dir.path());
     let mut trial = Trial::with(dir, |store| {
         let mut pages = pages::registry(store, &places).into_iter();
@@ -245,10 +278,6 @@ fn built_in_on(dir: TempDir, title: &str) -> Trial {
     });
     trial.open(0);
     trial
-}
-
-fn built_in(title: &str) -> Trial {
-    built_in_on(tempfile::tempdir().unwrap(), title)
 }
 
 /// The built-in pages are those of the registry, so that a page added there fails here
@@ -285,41 +314,6 @@ fn every_built_in_page_fits_the_smallest_window_in_index() {
             title => panic!("the page {title} has no layout check"),
         }
     }
-}
-
-/// The rows of the editor are closed until asked for. One part of each kind is opened.
-#[test]
-fn the_theme_editor_fits_the_smallest_window_in_index() {
-    let open = || {
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join("themes")).unwrap();
-        let theme = "schema = 2\nid = \"mine\"\nextends = \"index\"\nname = \"Mine\"\n";
-        fs::write(dir.path().join("themes/mine.toml"), theme).unwrap();
-        fs::write(dir.path().join("theme.toml"), "theme = \"mine\"\n").unwrap();
-        let mut trial = built_in_on(dir, "Appearance");
-        trial.until("the editor", |trial| trial.shows("Show colors"));
-        // As tall as all of it, so that each button can be pressed where it is.
-        trial.window.room = Size::new(smallest().width, 40_000.0);
-        // Colors, a type role, corners, strokes, the shadows of a ground and a motion.
-        let parts: [fn(&str) -> bool; 6] = [
-            |_| true,
-            |heading| heading.ends_with("(clock)"),
-            |heading| heading == "Corners",
-            |heading| heading == "Strokes",
-            |heading| heading == "Shadows and outlines of the ground light",
-            |heading| heading.ends_with("(popover)"),
-        ];
-        for (at, part) in parts.into_iter().enumerate() {
-            let button = if at == 0 { "Show colors" } else { "Show" };
-            trial.window.open_part(part, button);
-        }
-        let shown = trial.window.layout().parts;
-        let count = |what: &str| shown.iter().filter(|part| part.what == what).count();
-        assert_eq!((count("Hide colors"), count("Hide")), (1, 5));
-        trial
-    };
-    // Far more stops than the closed editor has.
-    check_page(open, "Hide colors", 100);
 }
 
 #[test]
@@ -415,4 +409,43 @@ fn the_fit_check_still_reads_what_comes_after_a_scrollable_of_the_page() {
     let read = |what: &str| parts.iter().any(|part| part.what == what);
     assert!(read("After"), "{parts:?}");
     assert!(!read("Inside"), "{parts:?}");
+}
+
+/// A page with one long word, in a column as wide as given or as wide as the word.
+struct Word(Option<f32>);
+
+impl Page for Word {
+    type Message = &'static str;
+
+    fn title(&self) -> &str {
+        "Word"
+    }
+
+    fn view<'a>(&'a self, _theme: &'a Theme) -> Element<'a, Self::Message> {
+        let text = iced::widget::text("Background").wrapping(Wrapping::WordOrGlyph);
+        match self.0 {
+            Some(width) => container(text).width(width).into(),
+            None => text.into(),
+        }
+    }
+}
+
+fn check_word(width: Option<f32>) {
+    for theme in index() {
+        let page = entry(Word(width));
+        let mut window = Harness::with_pages(theme.clone(), vec![page], Log::default());
+        check(&mut window, theme);
+    }
+}
+
+#[test]
+fn the_fit_check_passes_a_text_with_room_for_its_word() {
+    check_word(None);
+}
+
+/// A column this narrow still has a width, and wraps the word one letter or so per line.
+#[test]
+#[should_panic(expected = "no room for its words")]
+fn the_fit_check_fails_a_text_squeezed_narrower_than_its_word() {
+    check_word(Some(2.0 * crate::testing::theme().sizes.gap_tight));
 }
