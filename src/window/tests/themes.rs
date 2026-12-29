@@ -5,6 +5,8 @@ use std::fs;
 
 use midgard::style;
 
+use tempfile::TempDir;
+
 use super::page_files::Trial;
 use super::*;
 
@@ -27,6 +29,8 @@ struct Part {
     what: String,
     bounds: Rectangle,
     in_page: bool,
+    /// It is in something that scrolls, so it need not be in the window's height.
+    scrolls: bool,
 }
 
 /// Reads where the controls and the texts are. What a scrollable inside the page holds is
@@ -42,23 +46,27 @@ struct Layout {
     entering: bool,
     inside: bool,
     scrolled: Vector,
+    /// A scrollable that is not the page's was just met.
+    nesting: bool,
     nested: bool,
 }
 
 impl Layout {
     fn add(&mut self, what: &str, bounds: Rectangle) {
-        if !self.nested {
-            let bounds = if self.inside {
-                bounds - self.scrolled
-            } else {
-                bounds
-            };
-            self.parts.push(Part {
-                what: what.to_owned(),
-                bounds,
-                in_page: self.inside,
-            });
+        if self.inside && self.nested {
+            return;
         }
+        let bounds = if self.inside {
+            bounds - self.scrolled
+        } else {
+            bounds
+        };
+        self.parts.push(Part {
+            what: what.to_owned(),
+            bounds,
+            in_page: self.inside,
+            scrolls: self.inside || self.nested,
+        });
     }
 }
 
@@ -66,6 +74,7 @@ impl Operation for Layout {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         let outer = (self.inside, self.nested);
         self.inside |= std::mem::take(&mut self.entering);
+        self.nested |= std::mem::take(&mut self.nesting);
         operate(self);
         (self.inside, self.nested) = outer;
     }
@@ -79,13 +88,14 @@ impl Operation for Layout {
         _state: &mut dyn Scrollable,
     ) {
         if id == Some(&Id::from(PAGE)) {
+            self.add("the page", bounds);
             self.entering = true;
             self.scrolled = translation;
             self.view = bounds;
             self.scrolls = content.height > bounds.height;
         } else {
             self.add("a scrollable", bounds);
-            self.nested |= self.inside;
+            self.nesting = true;
         }
     }
 
@@ -113,6 +123,22 @@ impl Harness {
         self.events(&[Event::Window(redraw)]);
     }
 
+    /// Presses the first button `button` that comes after a text that `is_heading`.
+    #[track_caller]
+    fn open_part(&mut self, is_heading: fn(&str) -> bool, button: &str) {
+        self.draw_again();
+        let parts = self.layout().parts;
+        let at = parts
+            .iter()
+            .position(|part| part.in_page && is_heading(&part.what))
+            .expect("the page has the heading");
+        let found = parts[at..].iter().find(|part| part.what == button);
+        let place = found.expect("the heading has a button").bounds.center();
+        self.button(place, true);
+        self.button(place, false);
+        self.draw_again();
+    }
+
     fn press_tab(&mut self) {
         self.key(Named::Tab);
         self.draw_again();
@@ -123,7 +149,8 @@ impl Harness {
 /// window, and Tab brings each of its controls into view. Returns how many there are.
 #[track_caller]
 fn check(window: &mut Harness, theme: Theme) -> usize {
-    let name = format!("{} {:?}", theme.name, theme.mode);
+    let page = window.app.pages[window.app.open].title();
+    let name = format!("{page}, {} {:?}", theme.name, theme.mode);
     let changed = AppearanceEvent::Changed(Arc::new(theme));
     window.send(Message::Appearance(changed));
     window.room = smallest();
@@ -143,6 +170,7 @@ fn check(window: &mut Harness, theme: Theme) -> usize {
         what,
         bounds,
         in_page,
+        scrolls,
     } in &layout.parts
     {
         let (from, to) = if *in_page {
@@ -150,6 +178,10 @@ fn check(window: &mut Harness, theme: Theme) -> usize {
         } else {
             (0.0, room.width)
         };
+        assert!(
+            *scrolls || bounds.y >= -SLACK && bounds.y + bounds.height <= room.height + SLACK,
+            "{name}: {what} at {bounds:?} is not in the height of {room:?}"
+        );
         assert!(
             bounds.width > SLACK && bounds.height > SLACK,
             "{name}: {what} has no room: {bounds:?}"
@@ -202,9 +234,8 @@ fn check_page(open: impl Fn() -> Trial, shows: &str, least_stops: usize) {
     }
 }
 
-/// The window with one of the built-in pages, on a folder of its own.
-fn built_in(title: &str) -> Trial {
-    let dir = tempfile::tempdir().unwrap();
+/// The window with one of the built-in pages, on this folder.
+fn built_in_on(dir: TempDir, title: &str) -> Trial {
     let places = Places::in_dir(dir.path());
     let mut trial = Trial::with(dir, |store| {
         let mut pages = pages::registry(store, &places).into_iter();
@@ -216,43 +247,79 @@ fn built_in(title: &str) -> Trial {
     trial
 }
 
-#[test]
-fn the_about_page_fits_the_smallest_window_in_index() {
-    check_page(|| built_in("About"), env!("CARGO_PKG_VERSION"), 0);
+fn built_in(title: &str) -> Trial {
+    built_in_on(tempfile::tempdir().unwrap(), title)
 }
 
+/// The built-in pages are those of the registry, so that a page added there fails here
+/// until it has a check.
 #[test]
-fn the_appearance_page_fits_the_smallest_window_in_index() {
-    check_page(|| built_in("Appearance"), "Classic", 4);
+fn every_built_in_page_fits_the_smallest_window_in_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = pages::registry(&Store::in_dir(dir.path()), &Places::in_dir(dir.path()));
+    for page in &pages {
+        match page.title() {
+            "About" => check_page(|| built_in("About"), env!("CARGO_PKG_VERSION"), 0),
+            "Appearance" => check_page(|| built_in("Appearance"), "Classic", 4),
+            "Wallpaper" => {
+                let config = "[wallpaper]\npath = \"{dir}/first.png\"\n";
+                check_page(|| super::wallpaper::open(config).0, "Remove wallpaper", 2);
+            }
+            "Input" => check_page(|| super::input::open(""), "Touchpad", 16),
+            "Displays" => check_page(|| super::displays::Open::new("").trial, "Rotation", 10),
+            "Layout" => {
+                let config = "[layout]\ndefault-column-width = { fixed = 600 }\n\
+                     preset-column-widths = [{ fixed = 700 }]\n";
+                check_page(|| super::layout::open(config), "Preset widths", 10);
+            }
+            "Key bindings" => {
+                let config = "[key-bindings]\n\"Mod+Q\" = { action = \"close-window\" }\n";
+                check_page(|| super::key_bindings::open(config), "Add binding", 2);
+            }
+            "niri" => {
+                for theme in index() {
+                    let mut open = super::niri::Open::new("", theme.clone());
+                    assert_eq!(check(&mut open.window, theme), 2);
+                }
+            }
+            title => panic!("the page {title} has no layout check"),
+        }
+    }
 }
 
+/// The rows of the editor are closed until asked for. One part of each kind is opened.
 #[test]
-fn the_wallpaper_page_fits_the_smallest_window_in_index() {
-    let config = "[wallpaper]\npath = \"{dir}/first.png\"\n";
-    check_page(|| super::wallpaper::open(config).0, "Remove wallpaper", 2);
-}
-
-#[test]
-fn the_input_page_fits_the_smallest_window_in_index() {
-    check_page(|| super::input::open(""), "Touchpad", 16);
-}
-
-#[test]
-fn the_displays_page_fits_the_smallest_window_in_index() {
-    check_page(|| super::displays::Open::new("").trial, "Rotation", 10);
-}
-
-#[test]
-fn the_layout_page_fits_the_smallest_window_in_index() {
-    let config = "[layout]\ndefault-column-width = { fixed = 600 }\n\
-         preset-column-widths = [{ fixed = 700 }]\n";
-    check_page(|| super::layout::open(config), "Preset widths", 10);
-}
-
-#[test]
-fn the_key_bindings_page_fits_the_smallest_window_in_index() {
-    let config = "[key-bindings]\n\"Mod+Q\" = { action = \"close-window\" }\n";
-    check_page(|| super::key_bindings::open(config), "Add binding", 2);
+fn the_theme_editor_fits_the_smallest_window_in_index() {
+    let open = || {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("themes")).unwrap();
+        let theme = "schema = 2\nid = \"mine\"\nextends = \"index\"\nname = \"Mine\"\n";
+        fs::write(dir.path().join("themes/mine.toml"), theme).unwrap();
+        fs::write(dir.path().join("theme.toml"), "theme = \"mine\"\n").unwrap();
+        let mut trial = built_in_on(dir, "Appearance");
+        trial.until("the editor", |trial| trial.shows("Show colors"));
+        // As tall as all of it, so that each button can be pressed where it is.
+        trial.window.room = Size::new(smallest().width, 40_000.0);
+        // Colors, a type role, corners, strokes, the shadows of a ground and a motion.
+        let parts: [fn(&str) -> bool; 6] = [
+            |_| true,
+            |heading| heading.ends_with("(clock)"),
+            |heading| heading == "Corners",
+            |heading| heading == "Strokes",
+            |heading| heading == "Shadows and outlines of the ground light",
+            |heading| heading.ends_with("(popover)"),
+        ];
+        for (at, part) in parts.into_iter().enumerate() {
+            let button = if at == 0 { "Show colors" } else { "Show" };
+            trial.window.open_part(part, button);
+        }
+        let shown = trial.window.layout().parts;
+        let count = |what: &str| shown.iter().filter(|part| part.what == what).count();
+        assert_eq!((count("Hide colors"), count("Hide")), (1, 5));
+        trial
+    };
+    // Far more stops than the closed editor has.
+    check_page(open, "Hide colors", 100);
 }
 
 #[test]
@@ -280,14 +347,6 @@ fn the_page_about_broken_page_files_fits_the_smallest_window_in_index() {
     };
     let reason = "Line 1: `schema` is 3, and this ivaldi reads up to 2";
     check_page(open, reason, 1);
-}
-
-#[test]
-fn the_niri_page_fits_the_smallest_window_in_index() {
-    for theme in index() {
-        let mut open = super::niri::Open::new("", theme.clone());
-        assert_eq!(check(&mut open.window, theme), 2);
-    }
 }
 
 /// What differs: the two themes put the ring of a control on other sides of its edge.
@@ -328,4 +387,32 @@ fn classic_puts_no_mark_before_a_section_heading_and_index_does() {
         let open = super::niri::Open::new("", theme);
         assert_eq!(open.says("\u{a7}"), marked, "{name}");
     }
+}
+
+/// A page with a scrollable of its own, and a text after it.
+struct ScrollingPart;
+
+impl Page for ScrollingPart {
+    type Message = &'static str;
+
+    fn title(&self) -> &str {
+        "Scrolling part"
+    }
+
+    fn view<'a>(&'a self, _theme: &'a Theme) -> Element<'a, Self::Message> {
+        let inside = iced::widget::scrollable(iced::widget::text("Inside")).height(40.0);
+        iced::widget::column![inside, iced::widget::text("After")].into()
+    }
+}
+
+#[test]
+fn the_fit_check_still_reads_what_comes_after_a_scrollable_of_the_page() {
+    let theme = crate::testing::theme();
+    let page = entry(ScrollingPart);
+    let parts = Harness::with_pages(theme, vec![page], Log::default())
+        .layout()
+        .parts;
+    let read = |what: &str| parts.iter().any(|part| part.what == what);
+    assert!(read("After"), "{parts:?}");
+    assert!(!read("Inside"), "{parts:?}");
 }

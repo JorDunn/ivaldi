@@ -675,10 +675,11 @@ fn every_stop_shows_its_focus_in_every_built_in_theme() {
 fn a_theme_change_restyles_the_open_window() {
     let mut harness = Harness::new();
     let before = harness.pixels();
-    // To Classic, which differs from the Index of the window in more than the mode.
-    let dark = Arc::new(Theme::classic(Mode::Dark));
-    harness.send(Message::Appearance(AppearanceEvent::Changed(dark)));
-    assert_eq!(harness.app.theme.mode, Mode::Dark);
+    // To Classic and to the other mode, so that both show that the window took the theme.
+    let light = Arc::new(Theme::classic(Mode::Light));
+    harness.send(Message::Appearance(AppearanceEvent::Changed(light.clone())));
+    assert_eq!(harness.app.theme.name, light.name);
+    assert_eq!(harness.app.theme.mode, Mode::Light);
     assert!(harness.pixels() != before);
 }
 
