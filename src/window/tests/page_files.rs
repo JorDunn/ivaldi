@@ -77,7 +77,7 @@ impl Trial {
             log: log.clone(),
         });
         Self {
-            window: Harness::with_pages(Theme::classic(Mode::Dark), vec![built_in], log),
+            window: Harness::with_pages(crate::testing::theme(), vec![built_in], log),
             store: Store::in_dir(dir.path()),
             dir,
             sent: mpsc::channel().1,
@@ -89,7 +89,7 @@ impl Trial {
         let store = Store::in_dir(dir.path());
         let pages = vec![page(&store)];
         Self {
-            window: Harness::with_pages(Theme::classic(Mode::Dark), pages, Log::default()),
+            window: Harness::with_pages(crate::testing::theme(), pages, Log::default()),
             store,
             dir,
             sent: mpsc::channel().1,
@@ -133,7 +133,7 @@ impl Trial {
     }
 
     /// The example, open.
-    fn example(config: &str) -> Self {
+    pub(super) fn example(config: &str) -> Self {
         let mut trial = Self::new(&[(&format!("{SYSTEM}/example.toml"), example())], config);
         trial.open(1);
         trial
@@ -1082,7 +1082,7 @@ fn browse_asks_for_a_file_with_the_extensions_or_for_a_folder() {
 #[test]
 fn the_window_looks_for_page_files_when_it_starts() {
     let trial = Trial::before(&[(&format!("{USER}/example.toml"), example())], "");
-    let theme = Arc::new(Theme::classic(Mode::Dark));
+    let theme = Arc::new(crate::testing::theme());
     let places = Places::in_dir(trial.dir.path());
     let (mut app, task) = App::start(theme, &trial.store, &places, Arc::new(|| ()));
     let built_in = app.pages.len();

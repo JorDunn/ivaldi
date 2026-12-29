@@ -158,7 +158,7 @@ fn field(open: &Open) -> Option<String> {
             }
         }
     }
-    let theme = Theme::classic(Mode::Dark);
+    let theme = crate::testing::theme();
     let mut renderer = software();
     let mut ui = UserInterface::build(
         open.page.view(&theme),
@@ -175,7 +175,7 @@ fn field(open: &Open) -> Option<String> {
 /// keyboard.
 #[track_caller]
 pub(super) fn retype(open: &mut Open, name: &str) {
-    let theme = Theme::classic(Mode::Dark);
+    let theme = crate::testing::theme();
     let messages = {
         let mut renderer = software();
         let mut ui = UserInterface::build(
@@ -581,7 +581,7 @@ fn the_name_and_the_button_work_from_the_keyboard() {
     // After the mode, the motion and the two themes: the field, then the button.
     let on_field = open.stop(5);
     let on_button = open.stop(6);
-    let theme = Theme::classic(Mode::Dark);
+    let theme = crate::testing::theme();
     let label = open.place(&theme, ROOM, MAKE);
     assert!(
         on_button.contains(label.center()),
@@ -603,7 +603,7 @@ fn the_name_and_the_button_work_from_the_keyboard() {
 #[test]
 fn the_field_for_the_name_has_room_in_the_narrowest_window() {
     let open = Open::new(&[]);
-    let theme = Theme::classic(Mode::Dark);
+    let theme = crate::testing::theme();
     // The page at the narrowest: the pane, less the scroll bar.
     let width = SIZES.pane_min_width - SIZES.progress_girth - SIZES.gap_tight;
     let size = Size::new(width, 1600.0);
@@ -633,7 +633,7 @@ impl Keyboard {
             renderer: software(),
             cache: Cache::default(),
             size: ROOM,
-            theme: Theme::classic(Mode::Dark),
+            theme: crate::testing::theme(),
         }
     }
 
@@ -652,8 +652,7 @@ impl Keyboard {
     /// Whether the focus is in the container with the id `target`.
     pub(super) fn in_id(&mut self, open: &Open, target: &str) -> bool {
         let control = self.focused(open);
-        let theme = Theme::classic(Mode::Dark);
-        let view = open.page.view(&theme);
+        let view = open.page.view(&self.theme);
         let mut ui = simulator::Simulator::with_size(iced::Settings::default(), self.size, view);
         let row = ui.find(Id::from(target.to_owned()));
         row.is_ok_and(|row| row.bounds().contains(control.center()))
@@ -794,7 +793,7 @@ impl Keyboard {
     #[track_caller]
     fn assert_on(&mut self, open: &Open, label: &str) {
         let control = self.focused(open);
-        let theme = Theme::classic(Mode::Dark);
+        let theme = crate::testing::theme();
         let label_at = open.place(&theme, ROOM, label);
         assert!(
             control.contains(label_at.center()),
@@ -805,7 +804,7 @@ impl Keyboard {
     #[track_caller]
     fn assert_on_field(&mut self, open: &Open) {
         let control = self.focused(open);
-        let theme = Theme::classic(Mode::Dark);
+        let theme = crate::testing::theme();
         let view = open.page.view(&theme);
         let mut ui = simulator::Simulator::with_size(iced::Settings::default(), ROOM, view);
         let field = ui.find(Id::new(FIELD)).unwrap().bounds();

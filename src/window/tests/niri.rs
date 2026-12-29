@@ -25,14 +25,14 @@ const OUTSIDE: usize = 3;
 const TALL: Size = Size::new(700.0, 1000.0);
 
 /// The window with the built-in pages and the niri page open, on folders of its own.
-struct Open {
-    window: Harness,
+pub(super) struct Open {
+    pub(super) window: Harness,
     dir: TempDir,
     sent: mpsc::Receiver<Message>,
 }
 
 impl Open {
-    fn new(config: &str, theme: Theme) -> Self {
+    pub(super) fn new(config: &str, theme: Theme) -> Self {
         Self::within(tempfile::tempdir().unwrap(), config, theme)
     }
 
@@ -72,7 +72,7 @@ impl Open {
         Simulator::with_size(iced::Settings::default(), TALL, self.window.app.view())
     }
 
-    fn says(&self, part: &str) -> bool {
+    pub(super) fn says(&self, part: &str) -> bool {
         self.ui()
             .find(|target: Candidate<'_>| match target {
                 Candidate::Text { content, .. } => content.contains(part).then_some(()),
@@ -122,7 +122,7 @@ impl Open {
 
 #[test]
 fn the_search_finds_the_page_by_the_name_of_a_file() {
-    let mut open = Open::new("", Theme::default());
+    let mut open = Open::new("", crate::testing::theme());
     for search in ["niri", "midgard.kdl", "overview"] {
         open.window.send(Message::Search(search.to_owned()));
         assert!(open.window.listed().contains(&"niri"), "{search}");
@@ -131,7 +131,7 @@ fn the_search_finds_the_page_by_the_name_of_a_file() {
 
 #[test]
 fn the_keyboard_copies_each_line_and_every_stop_shows_its_focus() {
-    let mut open = Open::new("", Theme::classic(Mode::Dark));
+    let mut open = Open::new("", crate::testing::theme());
     let mut looks = Vec::new();
     for _ in 0..OUTSIDE {
         open.window.key(Named::Tab);
@@ -155,7 +155,7 @@ fn the_keyboard_copies_each_line_and_every_stop_shows_its_focus() {
 
 #[test]
 fn a_change_from_outside_keeps_the_focus_where_it_is() {
-    let mut open = Open::new("", Theme::default());
+    let mut open = Open::new("", crate::testing::theme());
     for _ in 0..OUTSIDE + 2 {
         open.window.key(Named::Tab);
     }
@@ -182,7 +182,13 @@ fn a_change_from_outside_keeps_the_focus_where_it_is() {
 
 #[test]
 fn each_state_is_drawn_in_the_color_of_its_status() {
-    for theme in [Theme::classic(Mode::Light), Theme::classic(Mode::Dark)] {
+    // Classic too: it has grounds of its own for windows, with their own status colors.
+    for theme in [
+        Theme::index(Mode::Light),
+        Theme::index(Mode::Dark),
+        Theme::classic(Mode::Light),
+        Theme::classic(Mode::Dark),
+    ] {
         let status = theme.ground(CHROME).status;
         let both = format!("{OUTPUTS}\n{MAIN}\n");
         let cases = [
@@ -223,7 +229,7 @@ fn long_names_and_paths_stay_inside_the_narrowest_window() {
         .tempdir_in(folder)
         .unwrap();
     let path = dir.path().display().to_string();
-    let open = Open::within(dir, &config, Theme::default());
+    let open = Open::within(dir, &config, crate::testing::theme());
     let place = |width: f32, part: &str| {
         let size = Size::new(width, 4000.0);
         let mut ui = Simulator::with_size(iced::Settings::default(), size, open.window.app.view());

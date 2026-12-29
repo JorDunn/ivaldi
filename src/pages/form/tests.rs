@@ -6,7 +6,6 @@ use iced::futures::executor::block_on;
 use iced::futures::{StreamExt, stream};
 use iced_test::runtime::{Action, task};
 use iced_test::simulator;
-use midgard::theme::Mode;
 use tempfile::TempDir;
 
 use super::*;
@@ -72,7 +71,7 @@ fn a_failed_save_is_noted_at_its_own_control_when_another_change_came_after() {
 fn a_change_shows_before_its_save_has_ended() {
     let (_dir, store, mut form) = open(TWO, "[t]\nc = 1\n");
     let save = form.update(Message::Set(1, Some(2.into())));
-    let theme = Theme::classic(Mode::Dark);
+    let theme = crate::testing::theme();
     let mut ui = simulator::simulator(form.view(&theme));
     assert!(ui.find("2").is_ok() && ui.find("1").is_err());
     drop(ui);
@@ -85,7 +84,7 @@ fn a_change_shows_before_its_save_has_ended() {
 #[test]
 fn the_choice_of_the_file_picker_is_saved_and_a_picker_that_fails_says_why() {
     let (dir, store, mut form) = open(PAGE, "");
-    let theme = Theme::classic(Mode::Dark);
+    let theme = crate::testing::theme();
     let mut ui = simulator::simulator(form.view(&theme));
     ui.click("Browse").expect("the button is on the page");
     let sent: Vec<_> = ui.into_messages().collect();
@@ -115,7 +114,7 @@ fn step_start_shows_as_unset_and_is_saved_only_after_a_step() {
         [[section.control]]\ntype = \"integer\"\nkey = \"height\"\nlabel = \"Height\"\n\
         step-start = 48\nunset-label = \"Set by the theme\"\n";
     let (dir, store, mut form) = open(page, "[t]\n");
-    let theme = Theme::classic(Mode::Dark);
+    let theme = crate::testing::theme();
     let mut ui = simulator::simulator(form.view(&theme));
     assert!(ui.find("48").is_err());
     drop(ui);

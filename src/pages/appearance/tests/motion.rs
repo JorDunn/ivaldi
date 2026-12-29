@@ -1,7 +1,7 @@
 //! The motion of the theme editor.
 
 use midgard::theme::schema::Easing;
-use midgard::theme::{CLASSIC_TOML, Motion, ResolveOptions, ThemeFile};
+use midgard::theme::{INDEX_TOML, Motion, ResolveOptions, ThemeFile};
 
 use super::colors::{TALL, choose_value, reset, saved, send, texts};
 use super::editor::{Keyboard, at, choose, isolated, user_theme};
@@ -101,7 +101,7 @@ fn other(field: &str) -> toml::Value {
 
 /// The theme that the page is drawn in while reduced motion is on.
 fn reduced() -> Theme {
-    let file = ThemeFile::from_toml_str(CLASSIC_TOML).unwrap();
+    let file = ThemeFile::from_toml_str(INDEX_TOML).unwrap();
     let options = ResolveOptions {
         mode: Mode::Dark,
         reduce_motion: true,
@@ -297,7 +297,7 @@ fn reduced_motion_says_that_the_values_are_saved_but_not_played() {
             ui.find(NOTE).is_ok()
         };
         let reduced = reduced();
-        assert!(!says(&open, &Theme::classic(Mode::Dark)));
+        assert!(!says(&open, &crate::testing::theme()));
         assert!(says(&open, &reduced));
         // The values are still the file's, and are saved.
         choose_value(&mut open, "motion.popover.duration", 900);

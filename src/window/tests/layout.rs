@@ -36,7 +36,7 @@ fn open_in(dir: TempDir, config: &str, niri: &str) -> Trial {
     trial
 }
 
-fn open(config: &str) -> Trial {
+pub(super) fn open(config: &str) -> Trial {
     open_in(tempfile::tempdir().unwrap(), config, INCLUDE)
 }
 

@@ -4,6 +4,7 @@ mod key_bindings;
 mod layout;
 mod niri;
 mod page_files;
+mod themes;
 mod wallpaper;
 
 use std::cell::RefCell;
@@ -34,6 +35,7 @@ use midgard::widget::{self, SidebarEntry};
 
 use super::*;
 use crate::pages::{Page, entry};
+use crate::testing;
 
 /// Small, because the software renderer is slow in a debug build.
 const ROOM: Size = Size::new(480.0, 320.0);
@@ -167,7 +169,7 @@ impl Live {
         let (to_ui, sent) = mpsc::channel();
         let end = to_ui.clone();
         let end = Arc::new(move || drop(end.send(None)));
-        let (mut app, _) = App::new(Arc::new(Theme::default()), pages, end);
+        let (mut app, _) = App::new(Arc::new(testing::theme()), pages, end);
         app.close_limit = close_limit;
 
         // Like iced's `Proxy`, a task on the same runtime passes everything on.
@@ -254,6 +256,8 @@ struct Harness {
     log: Log,
     cache: Cache,
     renderer: iced::Renderer,
+    /// The size of the window.
+    room: Size,
     window_actions: usize,
     /// What was put on the clipboard, in order.
     copied: Vec<String>,
@@ -278,7 +282,7 @@ impl Harness {
             page("Wallpaper", &["background image"]),
             page("Größe", &[]),
         ];
-        Self::with_pages(Theme::default(), pages, log.clone())
+        Self::with_pages(testing::theme(), pages, log.clone())
     }
 
     fn with_pages(theme: Theme, pages: Vec<Entry>, log: Log) -> Self {
@@ -296,6 +300,7 @@ impl Harness {
             log,
             cache: Cache::default(),
             renderer,
+            room: ROOM,
             window_actions: 0,
             copied: Vec::new(),
             window: window::Id::unique(),
@@ -314,7 +319,7 @@ impl Harness {
         ) -> T,
     ) -> T {
         let cache = std::mem::take(&mut self.cache);
-        let mut ui = UserInterface::build(self.app.view(), ROOM, cache, &mut self.renderer);
+        let mut ui = UserInterface::build(self.app.view(), self.room, cache, &mut self.renderer);
         let out = f(&mut ui, &mut self.renderer);
         self.cache = ui.into_cache();
         out
@@ -441,6 +446,7 @@ impl Harness {
     fn pixels(&mut self) -> Vec<u8> {
         let theme = midgard::to_iced_theme(&self.app.theme, CHROME);
         let cursor = mouse::Cursor::Unavailable;
+        let room = self.room;
         self.with_ui(|ui, renderer| {
             // Widgets take their look for the frame from this event.
             let redraw = Event::Window(window::Event::RedrawRequested(Instant::now()));
@@ -454,7 +460,7 @@ impl Harness {
             );
             ui.draw(renderer, &theme, &Style::default(), cursor);
             renderer.screenshot(
-                Size::new(ROOM.width as u32, ROOM.height as u32),
+                Size::new(room.width as u32, room.height as u32),
                 1.0,
                 iced::Color::TRANSPARENT,
             )
@@ -476,7 +482,7 @@ impl Harness {
             })
         };
         let pages = vec![page("Displays", first), page("Sound", second)];
-        Self::with_pages(Theme::default(), pages, log.clone())
+        Self::with_pages(testing::theme(), pages, log.clone())
     }
 
     fn listed(&self) -> Vec<&str> {
@@ -634,6 +640,7 @@ fn the_close_button_works_from_the_keyboard() {
 
 #[test]
 fn every_stop_shows_its_focus_in_every_built_in_theme() {
+    // Classic too: it draws the ring inside the control.
     for theme in [
         Theme::index(Mode::Light),
         Theme::index(Mode::Dark),
@@ -668,6 +675,7 @@ fn every_stop_shows_its_focus_in_every_built_in_theme() {
 fn a_theme_change_restyles_the_open_window() {
     let mut harness = Harness::new();
     let before = harness.pixels();
+    // To Classic, which differs from the Index of the window in more than the mode.
     let dark = Arc::new(Theme::classic(Mode::Dark));
     harness.send(Message::Appearance(AppearanceEvent::Changed(dark)));
     assert_eq!(harness.app.theme.mode, Mode::Dark);
@@ -676,7 +684,7 @@ fn a_theme_change_restyles_the_open_window() {
 
 #[test]
 fn about_is_the_first_page_and_shows_the_version_and_the_theme() {
-    let theme = Theme::classic(Mode::Dark);
+    let theme = testing::theme();
     let dir = tempfile::tempdir().unwrap();
     let pages = pages::registry(&Store::in_dir(dir.path()), &Places::in_dir(dir.path()));
     let (app, _) = App::new(Arc::new(theme.clone()), pages, Arc::new(|| {}));
@@ -1090,7 +1098,7 @@ impl Operation<Shown> for Look {
 
 impl Harness {
     fn tall() -> Self {
-        Self::with_pages(Theme::default(), vec![entry(TallPage)], Log::default())
+        Self::with_pages(testing::theme(), vec![entry(TallPage)], Log::default())
     }
 
     fn shown(&mut self) -> Shown {

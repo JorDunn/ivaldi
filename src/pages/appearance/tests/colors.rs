@@ -110,7 +110,7 @@ pub(super) fn texts(open: &Open, target: &str) -> Option<String> {
             }
         }
     }
-    let theme = Theme::classic(Mode::Dark);
+    let theme = crate::testing::theme();
     let mut renderer = software();
     let view = open.page.view(&theme);
     let mut ui = UserInterface::build(view, TALL, Cache::default(), &mut renderer);
@@ -472,6 +472,7 @@ fn the_color_in_force_is_the_one_chosen_whatever_changed_in_between() {
 
 #[test]
 fn a_color_of_a_ground_that_builds_on_another_is_the_one_chosen() {
+    // Classic, because only it has a ground that builds on another.
     isolated(|dir| {
         let choice = choose("mine");
         let theme = "schema = 2\nid = \"mine\"\nextends = \"classic\"\nname = \"Mine\"\n";
@@ -610,7 +611,7 @@ fn a_failed_save_shows_at_its_row_and_the_color_goes_back() {
         // Once, not also at the top of the page.
         let all = texts(&open, "theme-value-failure").unwrap();
         assert!(all.contains(&error), "{all}");
-        let theme = Theme::classic(Mode::Dark);
+        let theme = crate::testing::theme();
         let mut ui = simulator::Simulator::with_size(
             iced::Settings::default(),
             TALL,
@@ -777,7 +778,7 @@ fn a_theme_that_breaks_from_outside_leaves_the_focus_on_the_name() {
         });
         keys.look(&mut open);
         let field = {
-            let theme = Theme::classic(Mode::Dark);
+            let theme = crate::testing::theme();
             let view = open.page.view(&theme);
             let mut ui = simulator::Simulator::with_size(iced::Settings::default(), TALL, view);
             ui.find(Id::new("theme-name")).unwrap().bounds()
@@ -839,7 +840,7 @@ fn a_row_fits_the_narrowest_window() {
     isolated(|dir| {
         let mut open = mine(dir);
         ground(&mut open, "light");
-        let theme = Theme::classic(Mode::Dark);
+        let theme = crate::testing::theme();
         let width = SIZES.pane_min_width - SIZES.progress_girth - SIZES.gap_tight;
         // Far taller than the page, however much the fonts of the machine make it wrap.
         let size = Size::new(width, 200_000.0);
@@ -1023,7 +1024,7 @@ fn a_failed_save_is_scrolled_into_view() {
             }
             open.update(message);
         };
-        let theme = Theme::classic(Mode::Dark);
+        let theme = crate::testing::theme();
         let mut renderer = software();
         let page = iced::widget::scrollable(open.page.view(&theme)).id(crate::focus::PAGE);
         let size = Size::new(800.0, 300.0);
@@ -1077,7 +1078,7 @@ fn a_reset_with_nothing_to_take_out_does_not_answer_a_click() {
             ("grounds.light.surface.base", 0),
             ("grounds.light.interaction.active", 1),
         ] {
-            let theme = Theme::classic(Mode::Dark);
+            let theme = crate::testing::theme();
             let mut keys = keyboard();
             tab_to(&mut keys, &open, path);
             keys.tab(&open, 1);

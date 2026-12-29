@@ -13,7 +13,7 @@ use super::*;
 use crate::pages::{Picked, Wallpaper};
 
 /// What the stand-in picker answers, one for each press of the button.
-type Answers = Rc<RefCell<VecDeque<Picked>>>;
+pub(super) type Answers = Rc<RefCell<VecDeque<Picked>>>;
 
 const CHOOSE: &str = "Choose image";
 const REMOVE: &str = "Remove wallpaper";
@@ -44,7 +44,7 @@ fn says(trial: &Trial, part: &str) -> bool {
 }
 
 /// The page, open on `config`. `{dir}` in it stands for the test's folder.
-fn open(config: &str) -> (Trial, Answers) {
+pub(super) fn open(config: &str) -> (Trial, Answers) {
     let dir = tempfile::tempdir().unwrap();
     png(dir.path(), "first.png");
     let config = config.replace("{dir}", dir.path().to_str().unwrap());

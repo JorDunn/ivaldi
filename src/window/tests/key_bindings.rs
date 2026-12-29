@@ -63,7 +63,7 @@ fn open_with(config: &str, niri: &str, judge: Judge) -> Trial {
     trial
 }
 
-fn open(config: &str) -> Trial {
+pub(super) fn open(config: &str) -> Trial {
     open_with(config, INCLUDE, judge())
 }
 
