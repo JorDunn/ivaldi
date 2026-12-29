@@ -11,7 +11,6 @@ use iced_test::runtime::{Action, clipboard, task};
 use iced_test::selector::Candidate;
 use iced_test::simulator;
 use ivaldi::niri;
-use midgard::theme::Mode;
 use tempfile::TempDir;
 
 use super::*;
@@ -64,7 +63,7 @@ impl Trial {
 }
 
 fn says(page: &Niri, part: &str) -> bool {
-    let theme = Theme::classic(Mode::Dark);
+    let theme = crate::testing::theme();
     simulator::simulator(page.view(&theme))
         .find(|target: Candidate<'_>| match target {
             Candidate::Text { content, .. } => content.contains(part).then_some(()),

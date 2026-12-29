@@ -6,6 +6,8 @@ mod file_picker;
 mod focus;
 mod notice;
 mod pages;
+#[cfg(test)]
+mod testing;
 mod window;
 
 use std::process::ExitCode;

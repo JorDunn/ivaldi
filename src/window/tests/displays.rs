@@ -42,8 +42,8 @@ fn report(connectors: &[&str]) -> String {
     format!(r#"{{"Ok":{{"Outputs":{{{}}}}}}}"#, monitors.join(",")).replace('\n', "")
 }
 
-struct Open {
-    trial: Trial,
+pub(super) struct Open {
+    pub(super) trial: Trial,
     /// What niri answers.
     niri: Arc<Mutex<String>>,
     /// How much later it is than the real time.
@@ -52,7 +52,7 @@ struct Open {
 
 impl Open {
     /// The page with the monitors DP-1 and DP-2, as in the window.
-    fn new(config: &str) -> Self {
+    pub(super) fn new(config: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("config.toml"), config).unwrap();
         fs::create_dir_all(dir.path().join("config/niri")).unwrap();

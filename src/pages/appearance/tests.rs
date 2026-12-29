@@ -137,7 +137,7 @@ impl Open {
     }
 
     fn shows(&self, text: &str) -> bool {
-        let theme = Theme::classic(Mode::Dark);
+        let theme = crate::testing::theme();
         simulator::simulator(self.page.view(&theme))
             .find(text)
             .is_ok()
@@ -155,7 +155,7 @@ impl Open {
 
     /// Where the Tab stop `stop` of the page is, from 1.
     fn stop(&self, stop: usize) -> Rectangle {
-        let theme = Theme::classic(Mode::Dark);
+        let theme = crate::testing::theme();
         let mut renderer = software();
         let mut ui = UserInterface::build(
             self.page.view(&theme),
@@ -172,7 +172,7 @@ impl Open {
     /// Clicks on `text` and gives the messages of that to the page. Returns how many.
     #[track_caller]
     fn click(&mut self, text: &str) -> usize {
-        let theme = Theme::classic(Mode::Dark);
+        let theme = crate::testing::theme();
         let mut ui = simulator::simulator(self.page.view(&theme));
         ui.click(text)
             .unwrap_or_else(|_| panic!("{text} is not on the page"));
@@ -186,7 +186,7 @@ impl Open {
 
     /// The messages of pressing `key` at the Tab stop `stop` of the page, from 1.
     fn press(&self, stop: usize, key: Named) -> Vec<Message> {
-        let theme = Theme::classic(Mode::Dark);
+        let theme = crate::testing::theme();
         let mut renderer = software();
         let mut ui = UserInterface::build(
             self.page.view(&theme),
@@ -337,7 +337,7 @@ fn a_chosen_theme_that_cannot_be_used_says_that_it_is_chosen() {
         ("themes/broken.toml", "schema = [\n"),
         ("themes/worse.toml", "schema = [\n"),
     ];
-    let theme = Theme::classic(Mode::Dark);
+    let theme = crate::testing::theme();
     for chosen in ["broken", "gone"] {
         let choice = format!("theme = \"{chosen}\"\n");
         let open = Open::new(&[broken[0], broken[1], ("theme.toml", &choice)]);
@@ -359,7 +359,7 @@ fn every_entry_is_a_stop_and_an_unusable_one_cannot_be_chosen() {
         ("themes/broken.toml", "schema = [\n"),
         ("theme.toml", "theme = \"gone\"\n"),
     ]);
-    let theme = Theme::classic(Mode::Dark);
+    let theme = crate::testing::theme();
     // After the mode and the motion: broken, classic, index and the missing one.
     for (stop, reason) in [
         (3, open.reason("broken")),
@@ -383,7 +383,7 @@ fn long_names_without_spaces_wrap_in_the_narrowest_window() {
     let named = MINE.replace("My theme", &long);
     let broken = format!("themes/{}.toml", "stem".repeat(24));
     let open = Open::new(&[("themes/mine.toml", &named), (&broken, "schema = [\n")]);
-    let theme = Theme::classic(Mode::Dark);
+    let theme = crate::testing::theme();
     // The page at the narrowest: the pane, less the scroll bar.
     let width = SIZES.pane_min_width - SIZES.progress_girth - SIZES.gap_tight;
     let size = Size::new(width, 1600.0);

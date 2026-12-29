@@ -158,7 +158,7 @@ mod tests {
 
     fn shows(page: &About, text: &str) -> bool {
         // In dark mode, without reduced motion.
-        let theme = Theme::classic(Mode::Dark);
+        let theme = crate::testing::theme();
         simulator::simulator(page.view(&theme)).find(text).is_ok()
     }
 

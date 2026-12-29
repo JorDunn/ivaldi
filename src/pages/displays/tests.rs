@@ -15,7 +15,6 @@ use iced_test::runtime::{Action, task};
 use iced_test::selector::Candidate;
 use iced_test::simulator::Simulator;
 use ivaldi::niri::outputs::Shown;
-use midgard::theme::Mode as Look;
 use midgard_config::Config;
 use tempfile::TempDir;
 
@@ -211,7 +210,7 @@ impl Trial {
     }
 
     fn says(&self, part: &str) -> bool {
-        let theme = Theme::classic(Look::Dark);
+        let theme = crate::testing::theme();
         let view = self.page.view(&theme);
         let size = iced::Size::new(1000.0, 4000.0);
         Simulator::with_size(iced::Settings::default(), size, view)
