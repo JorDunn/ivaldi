@@ -8,6 +8,7 @@ use iced::alignment;
 use iced::widget::text::{LineHeight, Wrapping};
 use midgard::theme::TypeRole;
 use midgard::{convert, style};
+use tempfile::TempDir;
 
 use super::page_files::Trial;
 use super::*;
@@ -19,6 +20,9 @@ const SLACK: f32 = 0.5;
 fn index() -> [Theme; 2] {
     [Theme::index(Mode::Light), Theme::index(Mode::Dark)]
 }
+
+/// Taller than the theme editor with its parts open.
+const TALL: f32 = 40_000.0;
 
 /// The smallest window that the compositor may give.
 fn smallest() -> Size {
@@ -52,6 +56,58 @@ fn word_room(theme: &Theme, says: &str) -> f32 {
             narrowest.fold(f32::INFINITY, f32::min)
         })
         .fold(0.0, f32::max)
+}
+
+/// The places where `says` breaks between two letters of a word, as `text::secondary` draws
+/// it in the room of `drawn`. A part of a key may have underscores.
+#[track_caller]
+fn broken_words(theme: &Theme, says: &str, drawn: Size) -> Vec<String> {
+    type Paragraph = <iced::Renderer as Renderer>::Paragraph;
+    let size = Pixels(theme.typography.role(TypeRole::Secondary).size);
+    let paragraph = Paragraph::with_text(text::Text {
+        content: says,
+        bounds: Size::new(drawn.width + SLACK, f32::INFINITY),
+        size,
+        line_height: LineHeight::default(),
+        font: convert::font(theme, TypeRole::Secondary),
+        align_x: text::Alignment::Default,
+        align_y: alignment::Vertical::Top,
+        shaping: text::Shaping::Advanced,
+        wrapping: Wrapping::WordOrGlyph,
+    });
+    // So that the lines read here are those on the page.
+    let height = paragraph.min_bounds().height;
+    assert!(
+        (height - drawn.height).abs() < SLACK,
+        "{says:?} is {height} high here and {} on the page",
+        drawn.height
+    );
+    let line = LineHeight::default().to_absolute(size).0;
+    let letter = |c: char| c.is_alphanumeric() || c == '_';
+    (1..(height / line).round() as usize)
+        .filter_map(|at| {
+            let start = Point::new(SLACK, (at as f32 + 0.5) * line);
+            let Some(text::Hit::CharOffset(from)) = paragraph.hit_test(start) else {
+                panic!("{says:?} has no line {at}");
+            };
+            let (before, after) = says.split_at(from);
+            let inside = before.ends_with(letter) && after.starts_with(letter);
+            inside.then(|| format!("{before:?} | {after:?}"))
+        })
+        .collect()
+}
+
+/// Whether `says` shows a dotted key.
+fn has_key(says: &str) -> bool {
+    let says = says.replace('\u{200b}', "");
+    let mut around = says.split('.').collect::<Vec<_>>().into_iter();
+    let mut before = around.next().unwrap_or_default();
+    around.any(|after| {
+        let dotted =
+            before.ends_with(char::is_alphabetic) && after.starts_with(char::is_alphabetic);
+        before = after;
+        dotted
+    })
 }
 
 /// Something in the window, where it is on the screen.
@@ -157,6 +213,22 @@ impl Harness {
         self.events(&[Event::Window(redraw)]);
     }
 
+    /// Presses the first button `button` that comes after a text that `is_heading`.
+    #[track_caller]
+    fn open_part(&mut self, is_heading: fn(&str) -> bool, button: &str) {
+        self.draw_again();
+        let parts = self.layout().parts;
+        let at = parts
+            .iter()
+            .position(|part| part.in_page && is_heading(&part.what))
+            .expect("the page has the heading");
+        let found = parts[at..].iter().find(|part| part.what == button);
+        let place = found.expect("the heading has a button").bounds.center();
+        self.button(place, true);
+        self.button(place, false);
+        self.draw_again();
+    }
+
     fn press_tab(&mut self) {
         self.key(Named::Tab);
         self.draw_again();
@@ -212,6 +284,12 @@ fn check(window: &mut Harness, theme: Theme) -> usize {
             if bounds.width < least - SLACK {
                 cramped.push(format!("{what:?} is {} wide, not {least}", bounds.width));
             }
+        } else if *in_page && what == "a control" {
+            // A squeezed slider or menu has a width too, but not one to use it by.
+            let least = window.app.theme.sizes.hit_target_touch;
+            if bounds.width < least - SLACK {
+                cramped.push(format!("a control at {bounds:?} is not {least} wide"));
+            }
         }
         assert!(
             bounds.x >= from - SLACK && bounds.x + bounds.width <= to + SLACK,
@@ -221,7 +299,7 @@ fn check(window: &mut Harness, theme: Theme) -> usize {
 
     assert!(
         cramped.is_empty(),
-        "{name}: no room for its words: {cramped:#?}"
+        "{name}: no room for its words or controls: {cramped:#?}"
     );
 
     // The close button, the search field and the list.
@@ -266,9 +344,8 @@ fn check_page(open: impl Fn() -> Trial, shows: &str, least_stops: usize) {
     }
 }
 
-/// The window with one of the built-in pages, on a new folder.
-fn built_in(title: &str) -> Trial {
-    let dir = tempfile::tempdir().unwrap();
+/// The window with one of the built-in pages, on this folder.
+fn built_in_on(dir: TempDir, title: &str) -> Trial {
     let places = Places::in_dir(dir.path());
     let mut trial = Trial::with(dir, |store| {
         let mut pages = pages::registry(store, &places).into_iter();
@@ -278,6 +355,11 @@ fn built_in(title: &str) -> Trial {
     });
     trial.open(0);
     trial
+}
+
+/// The window with one of the built-in pages, on a new folder.
+fn built_in(title: &str) -> Trial {
+    built_in_on(tempfile::tempdir().unwrap(), title)
 }
 
 /// The built-in pages are those of the registry, so that a page added there fails here
@@ -314,6 +396,111 @@ fn every_built_in_page_fits_the_smallest_window_in_index() {
             title => panic!("the page {title} has no layout check"),
         }
     }
+}
+
+/// The heading of a part, and the button under it that opens it.
+type Opened = (fn(&str) -> bool, &'static str);
+
+/// The Appearance page with the editor of a user theme that extends Index. The rows of the
+/// editor are closed until asked for: one part of each kind is opened.
+fn editor() -> Trial {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("themes")).unwrap();
+    let theme = "schema = 2\nid = \"mine\"\nextends = \"index\"\nname = \"Mine\"\n";
+    fs::write(dir.path().join("themes/mine.toml"), theme).unwrap();
+    fs::write(dir.path().join("theme.toml"), "theme = \"mine\"\n").unwrap();
+    let mut trial = built_in_on(dir, "Appearance");
+    trial.until("the editor", |trial| trial.shows("Show colors"));
+    // As tall as all of it, so that each button can be pressed where it is.
+    trial.window.room = Size::new(smallest().width, TALL);
+    // The colors of a ground, which hold its opacities, terminal colors, a type role,
+    // corners, strokes, the shadows of a ground and a motion.
+    let parts: [Opened; 7] = [
+        (
+            |heading| heading.starts_with("Colors of the ground"),
+            "Show colors",
+        ),
+        (
+            |heading| heading.starts_with("Terminal colors"),
+            "Show colors",
+        ),
+        (|heading| heading.ends_with("(clock)"), "Show"),
+        (|heading| heading == "Corners", "Show"),
+        (|heading| heading == "Strokes", "Show"),
+        (
+            |heading| heading == "Shadows and outlines of the ground light",
+            "Show",
+        ),
+        (|heading| heading.ends_with("(popover)"), "Show"),
+    ];
+    for (part, button) in parts {
+        trial.window.open_part(part, button);
+    }
+    let shown = trial.window.layout().parts;
+    let count = |what: &str| shown.iter().filter(|part| part.what == what).count();
+    assert_eq!((count("Hide colors"), count("Hide")), (2, 5));
+    trial
+}
+
+#[test]
+fn the_theme_editor_fits_the_smallest_window_in_index() {
+    // Far more stops than the closed editor has.
+    check_page(editor, "Hide colors", 100);
+}
+
+/// A key is one long word to the layout, so that it needs a place to break after each dot.
+#[test]
+fn a_key_in_the_theme_editor_breaks_only_between_its_parts() {
+    for theme in index() {
+        let mut trial = editor();
+        let window = &mut trial.window;
+        let changed = AppearanceEvent::Changed(Arc::new(theme.clone()));
+        window.send(Message::Appearance(changed));
+        window.draw_again();
+        let parts = window.layout().parts;
+        let keys: Vec<&Part> = parts
+            .iter()
+            .filter(|part| part.in_page && part.is_text && has_key(&part.what))
+            .collect();
+        assert!(keys.len() > 100, "only {} keys", keys.len());
+        let broken: Vec<String> = keys
+            .iter()
+            .flat_map(|part| broken_words(&theme, &part.what, part.bounds.size()))
+            .collect();
+        assert!(broken.is_empty(), "{:?}: {broken:#?}", theme.mode);
+    }
+}
+
+/// A row puts its control beside its name where there is room for both, and under it where
+/// there is not. The window can be resized, and the control with the focus keeps it.
+#[test]
+fn the_rows_of_the_theme_editor_follow_the_width_of_the_window() {
+    let mut trial = editor();
+    let window = &mut trial.window;
+    // A color, an opacity, a number and a color that has no Reset.
+    let rows = ["Background", "Starting up", "Line height", "Shadow color"];
+    let beside = |window: &mut Harness, width: f32| {
+        window.room = Size::new(width, TALL);
+        window.draw_again();
+        let parts = window.layout().parts;
+        rows.map(|name| {
+            let at = parts.iter().position(|part| part.what == name);
+            let at = at.expect("the editor has the row");
+            let control = parts[at..].iter().find(|part| part.what == "a control");
+            let control = control.expect("the row has a control").bounds;
+            control.y < parts[at].bounds.y + parts[at].bounds.height
+        })
+    };
+    let wide = 2.0 * smallest().width + window.app.theme.sizes.pane_min_width;
+    assert_eq!(beside(window, wide), [true; 4]);
+    // The first stop after those outside the page and the first of the page.
+    for _ in 0..=OUTSIDE {
+        window.press_tab();
+    }
+    assert!(window.shown().control.is_some());
+    assert_eq!(beside(window, smallest().width), [false; 4]);
+    assert!(window.shown().control.is_some());
+    assert_eq!(beside(window, wide), [true; 4]);
 }
 
 #[test]
@@ -445,7 +632,7 @@ fn the_fit_check_passes_a_text_with_room_for_its_word() {
 
 /// A column this narrow still has a width, and wraps the word one letter or so per line.
 #[test]
-#[should_panic(expected = "no room for its words")]
+#[should_panic(expected = "no room for its words or controls")]
 fn the_fit_check_fails_a_text_squeezed_narrower_than_its_word() {
     check_word(Some(2.0 * crate::testing::theme().sizes.gap_tight));
 }

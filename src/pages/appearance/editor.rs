@@ -16,18 +16,21 @@
 //! transitions. What their rows share is here too:
 //! what a row knows ([`Row`]) and says about where its value comes from ([`origin`]), a row
 //! with its Reset button ([`line`]) and its failed save ([`noted`]), a part that opens
-//! ([`opener`]), and a slider for a number ([`number_control`]) inside its [`Range`].
+//! ([`opener`]), and a slider for a number ([`number_control`]) inside its [`Range`]. [`rows`]
+//! moves a control under the words of its row in a narrow window.
 //!
 //! iced knows the control with the focus by its place. So the section has its controls and
 //! texts in the same places in every state: see [`Editor::view`].
 
 mod colors;
 mod motion;
+mod rows;
 mod shapes;
 mod types;
 pub mod values;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::Display;
 
 use iced::keyboard::key::Named;
 use iced::widget::Id;
@@ -324,7 +327,7 @@ impl Shown<'_> {
 
 /// A row with the name, the key and the source of a value, its control and its Reset.
 /// A control that `fills` takes the width that is left. The others keep their own, so in a
-/// narrow window Reset goes under them.
+/// narrow window Reset goes under them. See [`rows`] for where the two go under the name.
 fn line(
     shown: Shown,
     row: &Row,
@@ -359,7 +362,15 @@ fn line(
     } else {
         controls.wrap().into()
     };
-    named(theme, name, format!("{key} · {source}"), controls)
+    let help = format!("{} · {source}", shown_key(key));
+    named(theme, name, help, controls)
+}
+
+/// A dotted key as a row shows it. A key is one long word to the layout, which would break
+/// it anywhere in a narrow window, so this gives it a place to break after each dot: a
+/// space of no width. Only for what is shown, never for a key that is saved or compared.
+fn shown_key(key: impl Display) -> String {
+    key.to_string().replace('.', ".\u{200b}")
 }
 
 /// A settings row of the window.
@@ -377,7 +388,7 @@ fn named(
             help: Some(help.into()),
             ..SettingsRow::default()
         },
-        controls,
+        rows::make_room(theme, controls),
     )
 }
 
