@@ -20,7 +20,7 @@ use toml::Value;
 
 use super::super::CHROME;
 use super::values::Values;
-use super::{FAILURE, Message, Row, origin, words};
+use super::{FAILURE, Message, Row, origin, rows::color_row, words};
 use crate::focus::focusable;
 use crate::notice;
 
@@ -723,9 +723,12 @@ fn row_view(
     ]
     .spacing(theme.sizes.gap_tight)
     .width(Fill);
-    let line = row![names, control, focusable(theme, CHROME, reset, press)]
-        .spacing(theme.sizes.pill_gap)
-        .align_y(Center);
+    let line = color_row(
+        theme,
+        names,
+        control,
+        focusable(theme, CHROME, reset, press),
+    );
     let mut says = Column::new().spacing(theme.sizes.gap_tight);
     for (_, _, warning) in warnings
         .iter()
