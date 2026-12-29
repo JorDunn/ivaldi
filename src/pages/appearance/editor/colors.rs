@@ -20,7 +20,7 @@ use toml::Value;
 
 use super::super::CHROME;
 use super::values::Values;
-use super::{FAILURE, Message, Row, origin, rows::color_row, words};
+use super::{FAILURE, Message, Row, origin, rows::color_row, shown_key, words};
 use crate::focus::focusable;
 use crate::notice;
 
@@ -453,8 +453,8 @@ struct About {
 fn role_name(section: &Section, key: &str) -> String {
     let mut roles = section.groups().iter().flat_map(|(_, roles)| roles.iter());
     match roles.find(|role| role.key == key) {
-        Some(role) => format!("{} ({key})", role.name),
-        None => key.to_owned(),
+        Some(role) => format!("{} ({})", role.name, shown_key(key)),
+        None => shown_key(key),
     }
 }
 
@@ -719,7 +719,7 @@ fn row_view(
         text::body(theme, CHROME, role.name)
             .width(Fill)
             .wrapping(Wrapping::WordOrGlyph),
-        words(theme, format!("{} · {source}", role.key)),
+        words(theme, format!("{} · {source}", shown_key(role.key))),
     ]
     .spacing(theme.sizes.gap_tight)
     .width(Fill);

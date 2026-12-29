@@ -22,7 +22,7 @@ use toml::Value;
 use super::super::{CHROME, segments};
 use super::{
     Message, Range, Row, Shown, as_number, exact, limited, line, named, noted, number_control,
-    opener,
+    opener, shown_key,
 };
 
 /// A part of the section that opens and closes.
@@ -471,7 +471,7 @@ fn shadow_parts(
             set(Value::Table(shadow))
         }
     };
-    let help = |name: &str| format!("{key}.{name}");
+    let help = |name: &str| shown_key(format!("{key}.{name}"));
 
     // What the file writes, and the color that it gives.
     let wrote = row.drawn.get("color").and_then(Value::as_str);

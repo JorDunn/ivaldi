@@ -2,9 +2,12 @@
 //! under them. Each widget keeps its parts in the same places at every width, so the
 //! control with the focus keeps it when the window is resized.
 //!
-//! [`color_row`] is a row with its own words and Reset. [`half_if_roomy`] is for the
-//! control of a libmidgard settings row, which gives one that takes the width it is given
-//! half of the row, however narrow that is.
+//! [`color_row`] is a row with its own words and Reset. [`make_room`] is for the control of
+//! a libmidgard settings row. That row gives a control that takes the width it is given half
+//! of the row, however narrow that is, and leaves another beside words that have only a
+//! third of it. It cannot be told otherwise:
+//! <https://github.com/MidgardDesktop/libmidgard/issues/343>. The gap and the third here
+//! are copies of the library's, to be checked when its tag changes.
 
 use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
@@ -30,20 +33,28 @@ pub fn color_row<'a, M: 'a>(
     })
 }
 
-/// The control of a settings row. One that takes the width it is given gets half of the
-/// row, as the row would give it, while that half is as wide as the narrowest pane, and
-/// else all of it, which the row then puts under its words. Another control is unchanged.
-pub fn half_if_roomy<'a, M: 'a>(theme: &Theme, control: Element<'a, M>) -> Element<'a, M> {
-    if !control.as_widget().size().width.is_fill() {
-        return control;
-    }
+/// The control of a settings row, so that the row puts it under its words when there is no
+/// room beside them. One that takes the width it is given gets half of the row, as the row
+/// would give it, while that half is as wide as the narrowest pane, and else all of it. One
+/// with a width of its own stays beside words that keep the width of the narrowest tab.
+pub fn make_room<'a, M: 'a>(theme: &Theme, control: Element<'a, M>) -> Element<'a, M> {
+    let fills = control.as_widget().size().width.is_fill();
+    // What the settings row leaves between its words and its control.
+    let gap = theme.sizes.island_gap;
+    let arrange = if fills {
+        Arrange::Half {
+            gap,
+            least: theme.sizes.pane_min_width,
+        }
+    } else {
+        Arrange::Own {
+            gap,
+            least: theme.sizes.tab_min_width,
+        }
+    };
     Element::new(Parts {
         parts: vec![control],
-        arrange: Arrange::Half {
-            // What the settings row leaves between its words and its control.
-            gap: theme.sizes.island_gap,
-            least: theme.sizes.pane_min_width,
-        },
+        arrange,
     })
 }
 
@@ -51,6 +62,7 @@ pub fn half_if_roomy<'a, M: 'a>(theme: &Theme, control: Element<'a, M>) -> Eleme
 enum Arrange {
     Color { gap: f32, under: f32, least: f32 },
     Half { gap: f32, least: f32 },
+    Own { gap: f32, least: f32 },
 }
 
 struct Parts<'a, M> {
@@ -88,7 +100,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Parts<'_, M> {
         let width = match self.arrange {
             Arrange::Color { .. } => Length::Fill,
             // So that the settings row offers all of its width.
-            Arrange::Half { .. } => Length::Shrink,
+            Arrange::Half { .. } | Arrange::Own { .. } => Length::Shrink,
         };
         Size::new(width, Length::Shrink)
     }
@@ -106,6 +118,18 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Parts<'_, M> {
                 let given = if half >= least { half } else { width };
                 let control = self.lay_out(0, given, tree, renderer, limits);
                 return layout::Node::with_children(control.size(), vec![control]);
+            }
+            Arrange::Own { gap, least } => {
+                let control = self.lay_out(0, width, tree, renderer, limits);
+                let size = control.size();
+                // As wide as the row, so that the row puts it under its words.
+                let taken = if width - gap - size.width < least {
+                    width
+                } else {
+                    size.width
+                };
+                let size = Size::new(taken, size.height);
+                return layout::Node::with_children(size, vec![control]);
             }
             Arrange::Color { gap, under, least } => (gap, under, least),
         };

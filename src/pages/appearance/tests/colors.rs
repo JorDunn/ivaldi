@@ -105,7 +105,8 @@ pub(super) fn texts(open: &Open, target: &str) -> Option<String> {
 
         fn text(&mut self, _id: Option<&Id>, _bounds: Rectangle, text: &str) {
             if let Some(found) = self.found.as_mut().filter(|_| self.inside) {
-                found.push_str(text);
+                // As a person reads it: a key has places to break that draw nothing.
+                found.push_str(&text.replace('\u{200b}', ""));
                 found.push('\n');
             }
         }

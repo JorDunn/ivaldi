@@ -30,6 +30,7 @@ mod types;
 pub mod values;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::Display;
 
 use iced::keyboard::key::Named;
 use iced::widget::Id;
@@ -361,7 +362,15 @@ fn line(
     } else {
         controls.wrap().into()
     };
-    named(theme, name, format!("{key} · {source}"), controls)
+    let help = format!("{} · {source}", shown_key(key));
+    named(theme, name, help, controls)
+}
+
+/// A dotted key as a row shows it. A key is one long word to the layout, which would break
+/// it anywhere in a narrow window, so this gives it a place to break after each dot: a
+/// space of no width. Only for what is shown, never for a key that is saved or compared.
+fn shown_key(key: impl Display) -> String {
+    key.to_string().replace('.', ".\u{200b}")
 }
 
 /// A settings row of the window.
@@ -379,7 +388,7 @@ fn named(
             help: Some(help.into()),
             ..SettingsRow::default()
         },
-        rows::half_if_roomy(theme, controls),
+        rows::make_room(theme, controls),
     )
 }
 

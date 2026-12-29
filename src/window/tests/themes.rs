@@ -58,6 +58,58 @@ fn word_room(theme: &Theme, says: &str) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// The places where `says` breaks between two letters of a word, as `text::secondary` draws
+/// it in the room of `drawn`. A part of a key may have underscores.
+#[track_caller]
+fn broken_words(theme: &Theme, says: &str, drawn: Size) -> Vec<String> {
+    type Paragraph = <iced::Renderer as Renderer>::Paragraph;
+    let size = Pixels(theme.typography.role(TypeRole::Secondary).size);
+    let paragraph = Paragraph::with_text(text::Text {
+        content: says,
+        bounds: Size::new(drawn.width + SLACK, f32::INFINITY),
+        size,
+        line_height: LineHeight::default(),
+        font: convert::font(theme, TypeRole::Secondary),
+        align_x: text::Alignment::Default,
+        align_y: alignment::Vertical::Top,
+        shaping: text::Shaping::Advanced,
+        wrapping: Wrapping::WordOrGlyph,
+    });
+    // So that the lines read here are those on the page.
+    let height = paragraph.min_bounds().height;
+    assert!(
+        (height - drawn.height).abs() < SLACK,
+        "{says:?} is {height} high here and {} on the page",
+        drawn.height
+    );
+    let line = LineHeight::default().to_absolute(size).0;
+    let letter = |c: char| c.is_alphanumeric() || c == '_';
+    (1..(height / line).round() as usize)
+        .filter_map(|at| {
+            let start = Point::new(SLACK, (at as f32 + 0.5) * line);
+            let Some(text::Hit::CharOffset(from)) = paragraph.hit_test(start) else {
+                panic!("{says:?} has no line {at}");
+            };
+            let (before, after) = says.split_at(from);
+            let inside = before.ends_with(letter) && after.starts_with(letter);
+            inside.then(|| format!("{before:?} | {after:?}"))
+        })
+        .collect()
+}
+
+/// Whether `says` shows a dotted key.
+fn has_key(says: &str) -> bool {
+    let says = says.replace('\u{200b}', "");
+    let mut around = says.split('.').collect::<Vec<_>>().into_iter();
+    let mut before = around.next().unwrap_or_default();
+    around.any(|after| {
+        let dotted =
+            before.ends_with(char::is_alphabetic) && after.starts_with(char::is_alphabetic);
+        before = after;
+        dotted
+    })
+}
+
 /// Something in the window, where it is on the screen.
 #[derive(Debug)]
 struct Part {
@@ -396,14 +448,37 @@ fn the_theme_editor_fits_the_smallest_window_in_index() {
     check_page(editor, "Hide colors", 100);
 }
 
+/// A key is one long word to the layout, so that it needs a place to break after each dot.
+#[test]
+fn a_key_in_the_theme_editor_breaks_only_between_its_parts() {
+    for theme in index() {
+        let mut trial = editor();
+        let window = &mut trial.window;
+        let changed = AppearanceEvent::Changed(Arc::new(theme.clone()));
+        window.send(Message::Appearance(changed));
+        window.draw_again();
+        let parts = window.layout().parts;
+        let keys: Vec<&Part> = parts
+            .iter()
+            .filter(|part| part.in_page && part.is_text && has_key(&part.what))
+            .collect();
+        assert!(keys.len() > 100, "only {} keys", keys.len());
+        let broken: Vec<String> = keys
+            .iter()
+            .flat_map(|part| broken_words(&theme, &part.what, part.bounds.size()))
+            .collect();
+        assert!(broken.is_empty(), "{:?}: {broken:#?}", theme.mode);
+    }
+}
+
 /// A row puts its control beside its name where there is room for both, and under it where
 /// there is not. The window can be resized, and the control with the focus keeps it.
 #[test]
 fn the_rows_of_the_theme_editor_follow_the_width_of_the_window() {
     let mut trial = editor();
     let window = &mut trial.window;
-    // A color, an opacity and a number.
-    let rows = ["Background", "Starting up", "Line height"];
+    // A color, an opacity, a number and a color that has no Reset.
+    let rows = ["Background", "Starting up", "Line height", "Shadow color"];
     let beside = |window: &mut Harness, width: f32| {
         window.room = Size::new(width, TALL);
         window.draw_again();
@@ -417,15 +492,15 @@ fn the_rows_of_the_theme_editor_follow_the_width_of_the_window() {
         })
     };
     let wide = 2.0 * smallest().width + window.app.theme.sizes.pane_min_width;
-    assert_eq!(beside(window, wide), [true; 3]);
+    assert_eq!(beside(window, wide), [true; 4]);
     // The first stop after those outside the page and the first of the page.
     for _ in 0..=OUTSIDE {
         window.press_tab();
     }
     assert!(window.shown().control.is_some());
-    assert_eq!(beside(window, smallest().width), [false; 3]);
+    assert_eq!(beside(window, smallest().width), [false; 4]);
     assert!(window.shown().control.is_some());
-    assert_eq!(beside(window, wide), [true; 3]);
+    assert_eq!(beside(window, wide), [true; 4]);
 }
 
 #[test]
